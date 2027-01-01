@@ -1,6 +1,6 @@
 # Virtual Desktop Switcher
 
-Switch Windows virtual desktops with `Alt+1…9` and move windows between them. One 0.5 MB `.exe`, no runtime, no background polling.
+Switch Windows virtual desktops with `Alt+1…9` and move windows between them. One 0.6 MB `.exe`, no runtime, no background polling.
 
 ![Windows 11](https://img.shields.io/badge/Windows-11%2024H2%2B-0067C0) ![Rust](https://img.shields.io/badge/Rust-native-orange) ![License](https://img.shields.io/badge/license-free%20for%20noncommercial%20use-2ea44f)
 
@@ -17,10 +17,17 @@ Switch Windows virtual desktops with `Alt+1…9` and move windows between them. 
 | `Ctrl+Alt+<current desktop>` | Bring back the window you sent away last |
 | `Shift+Alt+1…9` | Take the active window to desktop N and go with it |
 
-Four more actions have no keys until you set them: previous desktop, desktop to the left, desktop to the right, and keep the window on all desktops. Any combination can be changed in the settings.
+Any combination can be changed in the settings. These actions have no keys until you set them:
+
+- **Browse:** previous desktop, desktop to the left or right.
+- **Desktops:** create, rename, move left or right, remove.
+- **Windows:** go to the next desktop together with the window, keep a window or a whole program on all desktops, keep a window on top.
 
 ## What else it does
 
+- Opens programs on their own desktops: for example, Telegram always on desktop 3. The rule applies when the program starts; windows you open later stay where you opened them.
+- Switches desktops with the mouse wheel over the taskbar (off by default).
+- Goes around in a circle: after the last desktop comes the first one (off by default).
 - Shows the desktop number on screen for a moment, with the desktop name if you gave it one. It can appear in the center or next to the cursor, in three sizes.
 - Shows the current desktop number on the tray icon.
 - Returns focus to the window you used last on each desktop.
@@ -36,7 +43,7 @@ Four more actions have no keys until you set them: previous desktop, desktop to 
 1. Download `VirtualDesktopSwitcher.exe` from [Releases](../../releases).
 2. Run it. It copies itself to `%LocalAppData%\VirtualDesktopSwitcher` and starts. Administrator rights are not needed.
 
-Click the tray icon to open the settings. To change a hotkey, click it and press the new one. Right-click the icon for the list of desktops, pause and exit. To update, run the newer `.exe`: your settings stay.
+Click the tray icon to open the settings. To change a hotkey, click it and press the new one. Right-click the icon to pick, create, rename, move or remove a desktop, to pause and to exit. To update, run the newer `.exe`: your settings stay.
 
 A few rare options live only in `settings.ini` next to the program: `ShowMs` (how long the number stays, in milliseconds), `ShowName` and `TrayNumber` (`0` or `1`). Restart the program after editing the file.
 
@@ -70,7 +77,7 @@ Desktop switching is built on [winvd](https://github.com/Ciantic/VirtualDesktopA
 
 # По-русски
 
-Переключение виртуальных рабочих столов Windows по `Alt+1…9` и перенос окон между ними. Один `.exe` на 0,5 МБ, ничего дополнительно ставить не нужно.
+Переключение виртуальных рабочих столов Windows по `Alt+1…9` и перенос окон между ними. Один `.exe` на 0,6 МБ, ничего дополнительно ставить не нужно.
 
 ## Клавиши
 
@@ -81,10 +88,17 @@ Desktop switching is built on [winvd](https://github.com/Ciantic/VirtualDesktopA
 | `Ctrl+Alt+<текущий стол>` | Вернуть окно, отправленное последним |
 | `Shift+Alt+1…9` | Забрать окно на стол N и перейти вместе с ним |
 
-Ещё четыре действия можно назначить в настройках: предыдущий стол, стол слева, стол справа, окно на всех столах. Изначально они клавиш не занимают. Любое сочетание можно поменять.
+Любое сочетание можно поменять в настройках. Там же можно назначить клавиши остальным действиям, изначально они ничего не занимают:
+
+- **Листать столы:** предыдущий стол, стол слева, стол справа.
+- **Изменить столы:** создать, назвать, сдвинуть влево или вправо, удалить.
+- **Окна:** перейти на соседний стол вместе с окном, показывать окно или всю программу на всех столах, держать окно поверх всех.
 
 ## Что ещё умеет
 
+- Открывает программы на своих столах: например, Telegram всегда на столе 3. Правило действует при запуске программы, окна, открытые позже, остаются там, где их открыли.
+- Листает столы колесом мыши над панелью задач (включается в настройках).
+- Листает по кругу: после последнего стола идёт первый (включается в настройках).
 - Ненадолго показывает номер стола на экране и его название, если оно задано. Показывать можно в центре или у курсора, размеров три.
 - Показывает номер текущего стола на значке в трее.
 - Возвращает фокус окну, с которым вы работали на этом столе.
@@ -98,7 +112,7 @@ Desktop switching is built on [winvd](https://github.com/Ciantic/VirtualDesktopA
 1. Скачайте `VirtualDesktopSwitcher.exe` со страницы [Releases](../../releases).
 2. Запустите. Программа скопирует себя в `%LocalAppData%\VirtualDesktopSwitcher` и начнёт работать. Права администратора не нужны.
 
-Щелчок по значку в трее открывает настройки. Чтобы сменить сочетание, щёлкните по нему и нажмите новое. По правой кнопке — список столов, пауза и выход. Чтобы обновиться, запустите новый `.exe`: настройки сохранятся.
+Щелчок по значку в трее открывает настройки. Чтобы сменить сочетание, щёлкните по нему и нажмите новое. По правой кнопке — список столов, создание, переименование, перестановка и удаление, пауза и выход. Чтобы обновиться, запустите новый `.exe`: настройки сохранятся.
 
 Несколько редких параметров есть только в файле `settings.ini` рядом с программой: `ShowMs` (сколько миллисекунд держится номер), `ShowName` (название стола) и `TrayNumber` (номер на значке), последние два — `0` или `1`. После правки файла запустите программу заново.
 

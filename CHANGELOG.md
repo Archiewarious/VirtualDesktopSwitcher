@@ -5,6 +5,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 While the version is `0.x`, the project is in early development and anything may change.
 
+## [0.4.0-beta] - 2027-01-02
+
+### Added
+- Program rules: a program always opens on its own desktop.
+- Create, rename, move and remove desktops with hotkeys or from the tray menu.
+- Go to the next desktop together with the active window.
+- Keep a whole program on all desktops, keep a window on top of the others.
+- Mouse wheel over the taskbar switches desktops (off by default).
+- Option to go around in a circle when browsing desktops.
+- "Reset all" asks for confirmation.
+
+### Changed
+- "More settings" is split into four short screens.
+
+### Fixed
+- "Previous desktop" and the remembered window of each desktop stay correct
+  after desktops are moved or removed.
+
 ## [0.3.0-beta] - 2027-01-02
 
 ### Changed
@@ -86,6 +104,7 @@ First public beta release. (0.1.0-beta was pulled before use — it crashed with
   desktop) no longer crashes with "Target window not found" — the move is
   simply skipped.
 
+[0.4.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.4.0-beta
 [0.3.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.3.0-beta
 [0.2.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.2.0-beta
 [0.1.1-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.1.1-beta

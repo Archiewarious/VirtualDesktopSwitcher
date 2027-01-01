@@ -1,6 +1,6 @@
 //! Настройки программы и файл settings.ini рядом с exe.
-use crate::hotkeys::{ALT, CTRL, SHIFT, WIN};
-use std::cell::Cell;
+use crate::hotkeys::{ALT, CTRL, SHIFT, SINGLE, WIN};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -24,10 +24,8 @@ pub struct Config {
     pub switch_mods: u32,
     pub move_mods: u32,
     pub follow_mods: u32,
-    pub previous: Hotkey,
-    pub left: Hotkey,
-    pub right: Hotkey,
-    pub pin: Hotkey,
+    /// по одной на каждое действие из hotkeys::SINGLE
+    pub keys: [Hotkey; SINGLE.len()],
     pub overlay: bool,
     /// размер оверлея в процентах
     pub overlay_size: u32,
@@ -36,8 +34,22 @@ pub struct Config {
     pub overlay_name: bool,
     pub overlay_at_cursor: bool,
     pub create_missing: bool,
+    /// после последнего стола — первый
+    pub wrap: bool,
+    /// колесо над панелью задач листает столы
+    pub wheel: bool,
     pub tray_number: bool,
     pub theme: ThemeChoice,
+}
+
+/// «Окна этой программы открывать на этом столе»
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rule {
+    /// имя файла: путь меняется при обновлениях
+    pub exe: String,
+    pub name: String,
+    /// номер стола с нуля
+    pub desktop: u32,
 }
 
 const NO_KEY: Hotkey = Hotkey { mods: 0, key: 0 };
@@ -46,22 +58,22 @@ pub const DEFAULT: Config = Config {
     switch_mods: ALT,
     move_mods: CTRL | ALT,
     follow_mods: SHIFT | ALT,
-    previous: NO_KEY,
-    left: NO_KEY,
-    right: NO_KEY,
-    pin: NO_KEY,
+    keys: [NO_KEY; SINGLE.len()],
     overlay: true,
     overlay_size: 100,
     overlay_ms: 850,
     overlay_name: true,
     overlay_at_cursor: false,
     create_missing: false,
+    wrap: false,
+    wheel: false,
     tray_number: true,
     theme: ThemeChoice::System,
 };
 
 thread_local! {
-    static CONFIG: Cell<Config> = Cell::new(load());
+    static CONFIG: Cell<Config> = Cell::new(parse(&load()));
+    static RULES: RefCell<Vec<Rule>> = RefCell::new(parse_rules(&load()));
 }
 
 pub fn get() -> Config {
@@ -70,10 +82,24 @@ pub fn get() -> Config {
 
 /// Применить и сохранить
 pub fn set(config: Config) {
+    let rules = rules();
     CONFIG.set(config);
+    save(&to_ini(&config, &rules));
+}
+
+pub fn rules() -> Vec<Rule> {
+    RULES.with_borrow(Vec::clone)
+}
+
+pub fn set_rules(rules: Vec<Rule>) {
+    save(&to_ini(&get(), &rules));
+    RULES.set(rules);
+}
+
+fn save(text: &str) {
     // через временный файл: обрыв питания не оставит половину настроек
     let temp = path().with_extension("tmp");
-    if fs::write(&temp, to_ini(&config)).is_ok() {
+    if fs::write(&temp, text).is_ok() {
         let _ = fs::rename(&temp, path());
     }
 }
@@ -82,8 +108,8 @@ fn path() -> PathBuf {
     std::env::current_exe().unwrap_or_default().with_file_name("settings.ini")
 }
 
-fn load() -> Config {
-    parse(&decode(&fs::read(path()).unwrap_or_default()))
+fn load() -> String {
+    decode(&fs::read(path()).unwrap_or_default())
 }
 
 /// Версия 0.1 на AutoHotkey могла записать файл в UTF-16
@@ -136,16 +162,15 @@ fn parse(text: &str) -> Config {
         text(key).parse().map_or(default, |value: u32| value.clamp(min, max))
     };
     let mut config = Config {
-        previous: hotkey_from_string(text("Previous")),
-        left: hotkey_from_string(text("Left")),
-        right: hotkey_from_string(text("Right")),
-        pin: hotkey_from_string(text("Pin")),
+        keys: SINGLE.map(|(_, name)| hotkey_from_string(text(name))),
         overlay: flag("Enabled", DEFAULT.overlay),
         overlay_size: number("Size", DEFAULT.overlay_size, 50, 300),
         overlay_ms: number("ShowMs", DEFAULT.overlay_ms, 200, 10_000),
         overlay_name: flag("ShowName", DEFAULT.overlay_name),
         overlay_at_cursor: flag("AtCursor", DEFAULT.overlay_at_cursor),
         create_missing: flag("CreateMissing", DEFAULT.create_missing),
+        wrap: flag("Wrap", DEFAULT.wrap),
+        wheel: flag("Wheel", DEFAULT.wheel),
         tray_number: flag("TrayNumber", DEFAULT.tray_number),
         theme: match text("Theme") {
             "dark" => ThemeChoice::Dark,
@@ -166,38 +191,65 @@ fn parse(text: &str) -> Config {
     config
 }
 
-fn to_ini(c: &Config) -> String {
+/// «Rule1=3|telegram.exe|Telegram Desktop»: стол, файл, название
+fn parse_rules(text: &str) -> Vec<Rule> {
+    let values = text.lines().filter_map(|line| line.split_once('='));
+    let rules = values.filter(|(key, _)| key.trim().starts_with("Rule"));
+    let parse = |value: &str| {
+        let mut parts = value.trim().splitn(3, '|');
+        let desktop = parts.next()?.parse::<u32>().ok()?.checked_sub(1)?;
+        let exe = parts.next().filter(|exe| !exe.is_empty())?.to_string();
+        let name = parts.next().filter(|name| !name.is_empty()).unwrap_or(&exe).to_string();
+        Some(Rule { exe, name, desktop })
+    };
+    rules.filter_map(|(_, value)| parse(value)).collect()
+}
+
+fn to_ini(c: &Config, rules: &[Rule]) -> String {
     let theme = match c.theme {
         ThemeChoice::System => "system",
         ThemeChoice::Dark => "dark",
         ThemeChoice::Light => "light",
     };
-    let rows = [
-        ("[Hotkeys]", String::new()),
+    let on = |value: bool| (value as u8).to_string();
+    let mut text = String::new();
+    let mut section = |name: &str, rows: &[(&str, String)]| {
+        text += &format!("[{name}]\r\n");
+        rows.iter().for_each(|(key, value)| text += &format!("{key}={value}\r\n"));
+    };
+    let mut keys = vec![
         ("SwitchMods", mods_to_string(c.switch_mods)),
         ("MoveMods", mods_to_string(c.move_mods)),
         ("FollowMods", mods_to_string(c.follow_mods)),
-        ("Previous", hotkey_to_string(c.previous)),
-        ("Left", hotkey_to_string(c.left)),
-        ("Right", hotkey_to_string(c.right)),
-        ("Pin", hotkey_to_string(c.pin)),
-        ("[Overlay]", String::new()),
-        ("Enabled", (c.overlay as u8).to_string()),
-        ("Size", c.overlay_size.to_string()),
-        ("ShowMs", c.overlay_ms.to_string()),
-        ("ShowName", (c.overlay_name as u8).to_string()),
-        ("AtCursor", (c.overlay_at_cursor as u8).to_string()),
-        ("[General]", String::new()),
-        ("CreateMissing", (c.create_missing as u8).to_string()),
-        ("TrayNumber", (c.tray_number as u8).to_string()),
-        ("Theme", theme.to_string()),
     ];
-    rows.iter()
-        .map(|(key, value)| match key.starts_with('[') {
-            true => format!("{key}\r\n"),
-            false => format!("{key}={value}\r\n"),
-        })
-        .collect()
+    keys.extend(SINGLE.iter().zip(c.keys).map(|((_, name), hotkey)| (*name, hotkey_to_string(hotkey))));
+    section("Hotkeys", &keys);
+    section(
+        "Overlay",
+        &[
+            ("Enabled", on(c.overlay)),
+            ("Size", c.overlay_size.to_string()),
+            ("ShowMs", c.overlay_ms.to_string()),
+            ("ShowName", on(c.overlay_name)),
+            ("AtCursor", on(c.overlay_at_cursor)),
+        ],
+    );
+    section(
+        "General",
+        &[
+            ("CreateMissing", on(c.create_missing)),
+            ("Wrap", on(c.wrap)),
+            ("Wheel", on(c.wheel)),
+            ("TrayNumber", on(c.tray_number)),
+            ("Theme", theme.to_string()),
+        ],
+    );
+    let names: Vec<String> = (1..=rules.len()).map(|number| format!("Rule{number}")).collect();
+    let rules: Vec<(&str, String)> = (names.iter().map(String::as_str))
+        .zip(rules.iter().map(|rule| format!("{}|{}|{}", rule.desktop + 1, rule.exe, rule.name)))
+        .collect();
+    section("Programs", &rules);
+    text
 }
 
 #[cfg(test)]
@@ -208,19 +260,30 @@ mod tests {
     fn saved_config_reads_back() {
         let config = Config {
             switch_mods: CTRL | SHIFT,
-            previous: Hotkey { mods: ALT, key: 0xC0 },
-            pin: Hotkey { mods: 0, key: 0x7B },
+            keys: std::array::from_fn(|i| Hotkey { mods: CTRL | ALT, key: 0x70 + i as u32 }),
             overlay: false,
             overlay_size: 200,
             overlay_ms: 3000,
             overlay_at_cursor: true,
             create_missing: true,
+            wrap: true,
+            wheel: true,
             tray_number: false,
             theme: ThemeChoice::Light,
             ..DEFAULT
         };
-        assert_eq!(parse(&to_ini(&config)), config);
-        assert_eq!(parse(&to_ini(&DEFAULT)), DEFAULT);
+        let rule = |exe: &str, name: &str, desktop| Rule { exe: exe.into(), name: name.into(), desktop };
+        let rules = vec![rule("Telegram.exe", "Telegram Desktop", 2), rule("a=b.exe", "A = B | C", 0)];
+        let text = to_ini(&config, &rules);
+        assert_eq!(parse(&text), config);
+        assert_eq!(parse_rules(&text), rules);
+        assert_eq!(parse(&to_ini(&DEFAULT, &[])), DEFAULT);
+    }
+
+    #[test]
+    fn broken_rules_are_skipped() {
+        let text = "Rule1=\nRule2=0|a.exe|A\nRule3=x|a.exe|A\nRule4=2||A\nRule5=2|a.exe\n";
+        assert_eq!(parse_rules(text), vec![Rule { exe: "a.exe".into(), name: "a.exe".into(), desktop: 1 }]);
     }
 
     #[test]

@@ -3,94 +3,146 @@
 //! Каждый переключатель и поле — отдельное дочернее окно: работают Tab, стрелки и пробел,
 //! а экранная лупа видит, где фокус.
 use crate::config::{self, Config, Hotkey, ThemeChoice, DEFAULT};
-use crate::hotkeys::{self, ALT, CTRL, SHIFT, WIN};
-use crate::paint::{mix, paint_window, rect, Canvas, Font, Theme};
-use crate::win::{create_window, register_class};
-use crate::{autostart, desktops, install, overlay, APP_NAME};
+use crate::hotkeys::{self, key_index, Action, ALT, CTRL, SHIFT, WIN};
+use crate::menu::{self, Entry};
+use crate::paint::{mix, paint_window, rect, Canvas, Color, Font, Rect, Theme};
+use crate::win::{create_window, message_box, place_on_screen, register_class, use_dark_title};
+use crate::{autostart, desktops, install, overlay, rules, wheel, APP_NAME};
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 // ---- Что показывает окно ----
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+enum Page {
+    Main,
+    More,
+    Browse,
+    Edit,
+    Windows,
+    Programs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Item {
+    // три сочетания с цифрой
     Switch,
     Move,
     Follow,
+    /// сочетание с одной клавишей
+    Key(Action),
     Show,
-    Autostart,
-    Previous,
-    Left,
-    Right,
-    Pin,
     Size,
-    Create,
     Theme,
-    More,
+    Autostart,
+    Wrap,
+    Wheel,
+    CreateMissing,
+    Open(Page),
+    /// правило для программы, номер в общем списке
+    Rule(usize),
+    NextRules,
+    // кнопки внизу
+    Turn,
     Reset,
+    AddRule,
 }
-
-const ITEMS: [Item; 14] = [
-    Item::Switch,
-    Item::Move,
-    Item::Follow,
-    Item::Show,
-    Item::Autostart,
-    Item::Previous,
-    Item::Left,
-    Item::Right,
-    Item::Pin,
-    Item::Size,
-    Item::Create,
-    Item::Theme,
-    Item::More,
-    Item::Reset,
-];
 
 struct Row {
     item: Item,
-    title: &'static str,
-    hint: &'static str,
+    title: String,
+    hint: String,
 }
 
-const fn row(item: Item, title: &'static str, hint: &'static str) -> Row {
-    Row { item, title, hint }
+fn row(item: Item, title: &str, hint: &str) -> Row {
+    Row { item, title: title.to_string(), hint: hint.to_string() }
 }
+
+/// Больше правил на экран не помещается, остальные — за кнопкой «Дальше»
+const RULES_ON_PAGE: usize = 6;
 
 /// Главное — сразу, редкое — за кнопкой «Ещё настройки». Название стола, время показа
 /// и номер на значке меняются только в settings.ini
-const PAGES: [&[Row]; 2] = [
-    &[
-        row(Item::Switch, "Перейти на стол", ""),
-        row(Item::Move, "Отправить окно на стол", "Цифра текущего стола вернёт окно"),
-        row(Item::Follow, "Перейти вместе с окном", ""),
-        row(Item::Show, "Номер стола на экране", ""),
-        row(Item::Autostart, "Запускать вместе с Windows", ""),
-    ],
-    &[
-        row(Item::Previous, "Предыдущий стол", ""),
-        row(Item::Left, "Стол слева", ""),
-        row(Item::Right, "Стол справа", ""),
-        row(Item::Pin, "Окно на всех столах", ""),
-        row(Item::Size, "Размер номера", ""),
-        row(Item::Create, "Создавать недостающие столы", ""),
-        row(Item::Theme, "Оформление", ""),
-    ],
-];
+fn rows(page: Page, first_rule: usize) -> Vec<Row> {
+    match page {
+        Page::Main => vec![
+            row(Item::Switch, "Перейти на стол", ""),
+            row(Item::Move, "Отправить окно на стол", "Цифра текущего стола вернёт окно"),
+            row(Item::Follow, "Перейти вместе с окном", ""),
+            row(Item::Show, "Номер стола на экране", ""),
+            row(Item::Autostart, "Запускать вместе с Windows", ""),
+        ],
+        Page::More => vec![
+            row(Item::Open(Page::Browse), "Листать столы", "Предыдущий, соседние, колесо мыши"),
+            row(Item::Open(Page::Edit), "Изменить столы", "Создать, назвать, сдвинуть, удалить"),
+            row(Item::Open(Page::Windows), "Окна", "На соседний стол, на все столы, поверх всех"),
+            row(Item::Open(Page::Programs), "Программы", "Какая на каком столе открывается"),
+            row(Item::Size, "Размер номера", ""),
+            row(Item::Theme, "Оформление", ""),
+        ],
+        Page::Browse => vec![
+            row(Item::Key(Action::Previous), "Предыдущий стол", ""),
+            row(Item::Key(Action::Left), "Стол слева", ""),
+            row(Item::Key(Action::Right), "Стол справа", ""),
+            row(Item::Wrap, "Листать по кругу", "После последнего стола — первый"),
+            row(Item::Wheel, "Листать колесом мыши", "Когда курсор на панели задач"),
+        ],
+        Page::Edit => {
+            let keys = hotkeys::describe_mods(config::get().switch_mods);
+            vec![
+                row(Item::Key(Action::Create), "Новый стол", ""),
+                row(Item::Key(Action::Rename), "Назвать этот стол", ""),
+                row(Item::Key(Action::ShiftLeft), "Сдвинуть стол влево", ""),
+                row(Item::Key(Action::ShiftRight), "Сдвинуть стол вправо", ""),
+                row(Item::Key(Action::Remove), "Удалить этот стол", "Окна перейдут на соседний"),
+                row(Item::CreateMissing, "Создавать недостающие", &format!("{keys}7 создаст столы до седьмого")),
+            ]
+        }
+        Page::Windows => vec![
+            row(Item::Key(Action::WindowLeft), "С окном на стол слева", ""),
+            row(Item::Key(Action::WindowRight), "С окном на стол справа", ""),
+            row(Item::Key(Action::Pin), "Окно на всех столах", "Ещё раз — вернуть как было"),
+            row(Item::Key(Action::PinApp), "Программа на всех столах", "Все её окна, и новые тоже"),
+            row(Item::Key(Action::OnTop), "Окно поверх всех", "Ещё раз — вернуть как было"),
+        ],
+        Page::Programs => {
+            let rules = config::rules();
+            let fits = rules.len() <= RULES_ON_PAGE;
+            let shown = if fits { RULES_ON_PAGE } else { RULES_ON_PAGE - 1 };
+            let page = rules.iter().enumerate().skip(first_rule).take(shown);
+            let mut list: Vec<Row> = page.map(|(n, rule)| row(Item::Rule(n), &rule.name, "")).collect();
+            if !fits {
+                let (from, to) = (first_rule + 1, first_rule + list.len());
+                list.push(row(Item::NextRules, &format!("Показаны {from}–{to} из {}", rules.len()), ""));
+            }
+            list
+        }
+    }
+}
+
+fn page_title(page: Page) -> &'static str {
+    match page {
+        Page::Main => "Настройки",
+        Page::More => "Ещё настройки",
+        Page::Browse => "Листать столы",
+        Page::Edit => "Изменить столы",
+        Page::Windows => "Окна",
+        Page::Programs => "Программы",
+    }
+}
 
 enum Kind {
     Toggle,
     Choice(&'static [(&'static str, u32)]),
     Keys,
     Button,
+    /// вся строка — переход на другой экран
+    Link,
 }
 
 fn kind(item: Item) -> Kind {
@@ -98,9 +150,10 @@ fn kind(item: Item) -> Kind {
         Item::Show => Kind::Choice(&[("Нет", 0), ("В центре", 1), ("У курсора", 2)]),
         Item::Size => Kind::Choice(&[("Обычный", 100), ("Крупный", 150), ("Огромный", 200)]),
         Item::Theme => Kind::Choice(&[("Авто", 0), ("Тёмное", 1), ("Светлое", 2)]),
-        Item::Autostart | Item::Create => Kind::Toggle,
-        Item::More | Item::Reset => Kind::Button,
-        _ => Kind::Keys,
+        Item::Autostart | Item::CreateMissing | Item::Wrap | Item::Wheel => Kind::Toggle,
+        Item::Switch | Item::Move | Item::Follow | Item::Key(_) => Kind::Keys,
+        Item::Open(_) => Kind::Link,
+        Item::Rule(_) | Item::NextRules | Item::Turn | Item::Reset | Item::AddRule => Kind::Button,
     }
 }
 
@@ -111,10 +164,7 @@ fn hotkey(c: &Config, item: Item) -> Hotkey {
         Item::Switch => digits(c.switch_mods),
         Item::Move => digits(c.move_mods),
         Item::Follow => digits(c.follow_mods),
-        Item::Previous => c.previous,
-        Item::Left => c.left,
-        Item::Right => c.right,
-        Item::Pin => c.pin,
+        Item::Key(action) => c.keys[key_index(action)],
         _ => Hotkey::default(),
     }
 }
@@ -137,10 +187,7 @@ fn with_hotkey(mut c: Config, item: Item, pressed: Hotkey) -> Result<Config, &'s
         Item::Switch => c.switch_mods = mods,
         Item::Move => c.move_mods = mods,
         Item::Follow => c.follow_mods = mods,
-        Item::Previous => c.previous = pressed,
-        Item::Left => c.left = pressed,
-        Item::Right => c.right = pressed,
-        Item::Pin => c.pin = pressed,
+        Item::Key(action) => c.keys[key_index(action)] = pressed,
         _ => {}
     }
     if hotkeys::has_conflict(&c) {
@@ -160,6 +207,7 @@ struct Fonts {
     text: Font,
     strong: Font,
     hint: Font,
+    arrow: Font,
 }
 
 /// Пояснение под строкой: что нажать или почему не вышло
@@ -173,7 +221,8 @@ struct Note {
 struct State {
     hwnd: HWND,
     scale: f32,
-    page: usize,
+    page: Page,
+    first_rule: usize,
     theme: Theme,
     fonts: Fonts,
     autostart: bool,
@@ -199,6 +248,7 @@ fn fonts(scale: f32) -> Fonts {
         text: Font::new("Segoe UI", 16.0 * scale, 400),
         strong: Font::new("Segoe UI Semibold", 15.0 * scale, 600),
         hint: Font::new("Segoe UI", 13.0 * scale, 400),
+        arrow: Font::new("Segoe UI", 24.0 * scale, 400),
     }
 }
 
@@ -224,16 +274,21 @@ const HEIGHT: f32 = TOP + ROWS_HEIGHT + FOOTER;
 /// Запас вокруг элемента под рамку фокуса
 const RING: f32 = 3.0;
 
-fn row_height(page: usize) -> f32 {
-    ROWS_HEIGHT / PAGES[page].len() as f32
+fn row_height(rows: usize) -> f32 {
+    ROWS_HEIGHT / rows.max(5) as f32
 }
 
-fn control_size(item: Item) -> (f32, f32) {
+/// Строка-ссылка шире остальных: подсветка выступает за текст на столько с каждой стороны
+const LINK_PADDING: f32 = 12.0;
+
+/// Вместе с запасом под рамку фокуса
+fn control_size(item: Item, row_height: f32) -> (f32, f32) {
     let (w, h) = match kind(item) {
         Kind::Toggle => (46.0, 24.0),
         Kind::Choice(_) => (318.0, 36.0),
-        Kind::Keys => (190.0, 36.0),
+        Kind::Keys => (230.0, 36.0),
         Kind::Button => (150.0, 36.0),
+        Kind::Link => return (WIDTH - 2.0 * MARGIN + 2.0 * LINK_PADDING, row_height - 4.0),
     };
     (w + 2.0 * RING, h + 2.0 * RING)
 }
@@ -257,25 +312,13 @@ pub fn show_window() {
     register_class(WINDOW_CLASS, Some(window_proc));
     register_class(CONTROL_CLASS, Some(control_proc));
     unsafe {
-        let mut cursor = POINT::default();
-        let _ = GetCursorPos(&mut cursor);
-        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY);
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(monitor, &mut info);
-        let (mut dpi, mut dpi_y) = (96, 96);
-        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
-
-        let scale = dpi as f32 / 96.0;
-        let (w, h) = frame_size(scale, dpi);
-        let area = info.rcWork;
-        let x = area.left + (area.right - area.left - w) / 2;
-        let y = area.top + (area.bottom - area.top - h) / 2;
-        let title = format!("Настройки — {APP_NAME}");
-        let hwnd = create_window(WINDOW_EX_STYLE(0), WINDOW_CLASS, &title, STYLE, (x, y, w, h), None, 0);
+        let (place, scale) = place_on_screen(WIDTH, HEIGHT, STYLE);
+        let hwnd = create_window(WINDOW_EX_STYLE(0), WINDOW_CLASS, "", STYLE, place, None, 0);
         STATE.set(Some(State {
             hwnd,
             scale,
-            page: 0,
+            page: Page::Main,
+            first_rule: 0,
             theme: Theme::current(),
             fonts: fonts(scale),
             autostart: autostart::is_enabled(),
@@ -291,67 +334,64 @@ pub fn show_window() {
     }
 }
 
-fn frame_size(scale: f32, dpi: u32) -> (i32, i32) {
-    let mut frame = RECT {
-        right: (WIDTH * scale).round() as i32,
-        bottom: (HEIGHT * scale).round() as i32,
-        ..Default::default()
-    };
-    let _ = unsafe { AdjustWindowRectExForDpi(&mut frame, STYLE, false, WINDOW_EX_STYLE(0), dpi) };
-    (frame.right - frame.left, frame.bottom - frame.top)
-}
-
 fn theme_title_bar() {
     STATE.with_borrow(|state| {
         if let Some(state) = state {
-            let dark = BOOL::from(state.theme.dark);
-            let value = &dark as *const BOOL as *const c_void;
-            let _ = unsafe { DwmSetWindowAttribute(state.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, value, 4) };
+            use_dark_title(state.hwnd, state.theme.dark);
         }
     });
 }
 
+/// Номер левой нижней кнопки; у строк номера идут с нуля
+const TURN_ID: usize = 100;
+
 /// Создать элементы текущей страницы заново
 fn build_controls() {
-    let Some((parent, scale, page, old)) = STATE.with_borrow_mut(|state| {
+    let Some((parent, scale, page, first_rule, old)) = STATE.with_borrow_mut(|state| {
         let state = state.as_mut()?;
-        Some((state.hwnd, state.scale, state.page, std::mem::take(&mut state.controls)))
+        Some((state.hwnd, state.scale, state.page, state.first_rule, std::mem::take(&mut state.controls)))
     }) else {
         return;
     };
+    let title = format!("{} — {APP_NAME}", page_title(page));
+    let _ = unsafe { SetWindowTextW(parent, &HSTRING::from(title)) };
     // кнопка перехода остаётся той же, чтобы не терять фокус
-    let more = old.iter().find(|(item, _)| *item == Item::More).copied();
+    let turn = old.iter().find(|(item, _)| *item == Item::Turn).copied();
     for (item, hwnd) in old {
-        if item != Item::More {
+        if item != Item::Turn {
             let _ = unsafe { DestroyWindow(hwnd) };
         }
     }
 
     let mut places = Vec::new();
-    let row_height = row_height(page);
-    for (index, row) in PAGES[page].iter().enumerate() {
-        let (w, h) = control_size(row.item);
-        let y = TOP + row_height * index as f32 + (row_height - h) / 2.0;
-        places.push((row.item, WIDTH - MARGIN + RING - w, y));
+    let rows = rows(page, first_rule);
+    let height = row_height(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let (w, h) = control_size(row.item, height);
+        let y = TOP + height * index as f32 + (height - h) / 2.0;
+        let sticks_out = if let Kind::Link = kind(row.item) { LINK_PADDING } else { RING };
+        places.push((row.item, index, WIDTH - MARGIN + sticks_out - w, y));
     }
-    let (w, h) = control_size(Item::More);
+    let (w, h) = control_size(Item::Turn, height);
     let y = HEIGHT - (FOOTER + h) / 2.0;
-    places.push((Item::More, MARGIN - RING, y));
-    if page == 1 {
-        places.push((Item::Reset, WIDTH - MARGIN + RING - w, y));
-    }
+    places.push((Item::Turn, TURN_ID, MARGIN - RING, y));
+    let second = match page {
+        Page::More => Some(Item::Reset),
+        Page::Programs => Some(Item::AddRule),
+        _ => None,
+    };
+    places.extend(second.map(|item| (item, TURN_ID + 1, WIDTH - MARGIN + RING - w, y)));
     let controls: Vec<(Item, HWND)> = places
         .into_iter()
-        .map(|(item, x, y)| {
+        .map(|(item, id, x, y)| {
             let px = |value: f32| (value * scale).round() as i32;
-            let (w, h) = control_size(item);
+            let (w, h) = control_size(item, height);
             let place = (px(x), px(y), px(w), px(h));
-            if let (Item::More, Some((_, hwnd))) = (item, more) {
+            if let (Item::Turn, Some((_, hwnd))) = (item, turn) {
                 // в самый низ: порядок окон — это порядок перехода по Tab
                 let _ = unsafe { SetWindowPos(hwnd, HWND_BOTTOM, place.0, place.1, place.2, place.3, SWP_NOACTIVATE) };
                 return (item, hwnd);
             }
-            let id = ITEMS.iter().position(|known| *known == item).unwrap_or(0);
             let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
             (item, create_window(WINDOW_EX_STYLE(0), CONTROL_CLASS, "", style, place, Some(parent), id))
         })
@@ -421,7 +461,9 @@ fn set_note(note: Option<Note>) {
 
 fn is_on(item: Item) -> bool {
     match item {
-        Item::Create => config::get().create_missing,
+        Item::CreateMissing => config::get().create_missing,
+        Item::Wrap => config::get().wrap,
+        Item::Wheel => config::get().wheel,
         Item::Autostart => STATE.with_borrow(|state| state.as_ref().is_some_and(|state| state.autostart)),
         _ => false,
     }
@@ -442,6 +484,7 @@ fn apply(config: Config) {
     let old = config::get();
     config::set(config);
     hotkeys::apply();
+    wheel::apply();
     refresh();
     let look = |c: Config| (c.overlay, c.overlay_size, c.overlay_at_cursor);
     if look(old) != look(config) {
@@ -452,9 +495,14 @@ fn apply(config: Config) {
 
 fn toggle(item: Item) {
     match item {
-        Item::Create => {
-            let c = config::get();
-            apply(Config { create_missing: !c.create_missing, ..c });
+        Item::CreateMissing | Item::Wrap | Item::Wheel => {
+            let mut c = config::get();
+            match item {
+                Item::CreateMissing => c.create_missing ^= true,
+                Item::Wrap => c.wrap ^= true,
+                _ => c.wheel ^= true,
+            }
+            apply(c);
         }
         Item::Autostart => {
             install::set_autostart(!is_on(Item::Autostart));
@@ -494,17 +542,116 @@ fn choose(item: Item, index: usize) {
     repaint();
 }
 
-fn press(item: Item) {
-    if item == Item::Reset {
-        apply(DEFAULT);
-        set_note(Some(Note { item, text: "Готово", error: false }));
-        repaint();
-        return;
+fn press(hwnd: HWND, item: Item) {
+    match item {
+        Item::Open(page) => open_page(page),
+        Item::Turn => {
+            let page = STATE.with_borrow(|state| state.as_ref().map(|state| state.page));
+            open_page(match page {
+                Some(Page::Main) => Page::More,
+                Some(Page::More) | None => Page::Main,
+                _ => Page::More,
+            });
+        }
+        Item::Reset => reset(),
+        Item::Rule(index) => edit_rule(hwnd, index),
+        Item::AddRule => add_rule(hwnd),
+        Item::NextRules => {
+            let count = config::rules().len();
+            STATE.with_borrow_mut(|state| {
+                if let Some(state) = state {
+                    state.first_rule += RULES_ON_PAGE - 1;
+                    if state.first_rule >= count {
+                        state.first_rule = 0;
+                    }
+                }
+            });
+            build_controls();
+        }
+        _ => {}
     }
+}
+
+fn open_page(page: Page) {
     set_note(None);
     STATE.with_borrow_mut(|state| {
         if let Some(state) = state {
-            state.page = 1 - state.page;
+            state.page = page;
+            state.first_rule = 0;
+        }
+    });
+    build_controls();
+    // строка, по которой пришли, исчезла вместе с фокусом
+    if item_of(unsafe { GetFocus() }).is_none() {
+        focus_first();
+    }
+}
+
+fn reset() {
+    let question = "Вернуть все настройки к начальным?\nПравила для программ тоже удалятся.";
+    if message_box(question, APP_NAME, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES {
+        return;
+    }
+    config::set_rules(Vec::new());
+    rules::apply();
+    apply(DEFAULT);
+    set_note(Some(Note { item: Item::Reset, text: "Готово", error: false }));
+    repaint();
+}
+
+// ---- Правила для программ ----
+
+fn menu_below(button: HWND, entries: &[Entry]) -> usize {
+    let mut area = RECT::default();
+    let _ = unsafe { GetWindowRect(button, &mut area) };
+    let Some(owner) = window() else { return 0 };
+    menu::choose(owner, entries, 0, POINT { x: area.left, y: area.bottom })
+}
+
+fn edit_rule(button: HWND, index: usize) {
+    const REMOVE: usize = 1000;
+    let mut list = config::rules();
+    let Some(rule) = list.get_mut(index) else { return };
+    let count = desktops::count().max(rule.desktop + 1);
+    let mut entries: Vec<Entry> =
+        (0..count).map(|n| Entry::Item(n as usize + 1, format!("Стол {}", n + 1), n == rule.desktop)).collect();
+    entries.extend([Entry::Line, Entry::Item(REMOVE, "Убрать из списка".to_string(), false)]);
+    match menu_below(button, &entries) {
+        0 => return,
+        REMOVE => {
+            list.remove(index);
+        }
+        number => rule.desktop = number as u32 - 1,
+    }
+    save_rules(list);
+}
+
+fn add_rule(button: HWND) {
+    let mut list = config::rules();
+    let mut open = rules::open_programs();
+    open.retain(|program| !list.iter().any(|rule| rule.exe.eq_ignore_ascii_case(&program.exe)));
+    if open.is_empty() {
+        overlay::show_message("Сначала откройте программу");
+        return;
+    }
+    let entries: Vec<Entry> =
+        open.iter().enumerate().map(|(n, rule)| Entry::Item(n + 1, rule.name.clone(), false)).collect();
+    let chosen = menu_below(button, &entries);
+    if chosen > 0 {
+        list.push(open.swap_remove(chosen - 1));
+        save_rules(list);
+    }
+}
+
+fn save_rules(list: Vec<config::Rule>) {
+    let count = list.len();
+    config::set_rules(list);
+    rules::apply();
+    STATE.with_borrow_mut(|state| {
+        if let Some(state) = state {
+            if count <= RULES_ON_PAGE || state.first_rule >= count {
+                state.first_rule = 0;
+            }
         }
     });
     build_controls();
@@ -563,11 +710,11 @@ fn capture_key(hwnd: HWND, item: Item, key: VIRTUAL_KEY) {
 
 // ---- Элементы ----
 
-fn activate(item: Item) {
+fn activate(hwnd: HWND, item: Item) {
     match kind(item) {
         Kind::Toggle => toggle(item),
         Kind::Keys => start_capture(item),
-        Kind::Button => press(item),
+        Kind::Button | Kind::Link => press(hwnd, item),
         Kind::Choice(_) => {}
     }
 }
@@ -581,7 +728,7 @@ fn click(hwnd: HWND, item: Item, x: i32) {
         }
         // крестик справа
         Kind::Keys if can_clear(item) && x > area.right - area.bottom => save_hotkey(item, Hotkey::default()),
-        _ => activate(item),
+        _ => activate(hwnd, item),
     }
 }
 
@@ -614,58 +761,90 @@ fn keys_text(item: Item) -> String {
     }
 }
 
-fn button_text(state: &State, item: Item) -> &'static str {
-    match (item, state.note) {
+fn button_text(state: &State, item: Item) -> String {
+    let text = match (item, state.note) {
+        (Item::Rule(index), _) => {
+            return config::rules().get(index).map_or(String::new(), |rule| format!("Стол {}  ▾", rule.desktop + 1))
+        }
         (Item::Reset, Some(note)) if note.item == Item::Reset => note.text,
         (Item::Reset, _) => "Сбросить всё",
-        _ if state.page == 0 => "Ещё настройки",
+        (Item::AddRule, _) => "Добавить",
+        (Item::NextRules, _) => "Дальше",
+        _ if state.page == Page::Main => "Ещё настройки",
         _ => "Назад",
-    }
+    };
+    text.to_string()
 }
 
 fn spoken_name(item: Item) -> String {
-    let value = match kind(item) {
-        Kind::Toggle => if is_on(item) { "включено" } else { "выключено" }.to_string(),
-        Kind::Choice(options) => {
-            options.iter().find(|(_, v)| *v == chosen(item)).map_or("", |(name, _)| name).to_string()
+    STATE.with_borrow(|state| {
+        let Some(state) = state else { return String::new() };
+        let value = match kind(item) {
+            Kind::Toggle => if is_toggle_on(state, item) { "включено" } else { "выключено" }.to_string(),
+            Kind::Choice(options) => {
+                options.iter().find(|(_, v)| *v == chosen(item)).map_or("", |(name, _)| name).to_string()
+            }
+            Kind::Keys => keys_text(item),
+            Kind::Button => button_text(state, item),
+            Kind::Link => String::new(),
+        };
+        let rows = rows(state.page, state.first_rule);
+        match rows.iter().find(|row| row.item == item) {
+            Some(row) if value.is_empty() => row.title.clone(),
+            Some(row) => format!("{}: {value}", row.title),
+            None => value,
         }
-        Kind::Keys => keys_text(item),
-        Kind::Button => {
-            return STATE.with_borrow(|state| state.as_ref().map_or("", |state| button_text(state, item))).to_string()
-        }
-    };
-    let row = PAGES.iter().flat_map(|page| page.iter()).find(|row| row.item == item);
-    format!("{}: {value}", row.map_or("", |row| row.title))
+    })
 }
 
 // ---- Рисование ----
 
-const LEFT: DRAW_TEXT_FORMAT = DRAW_TEXT_FORMAT(DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
-const CENTER: DRAW_TEXT_FORMAT = DRAW_TEXT_FORMAT(DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+const LEFT: DRAW_TEXT_FORMAT =
+    DRAW_TEXT_FORMAT(DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0);
+const CENTER: DRAW_TEXT_FORMAT =
+    DRAW_TEXT_FORMAT(DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0);
 
 fn draw_window(canvas: &mut Canvas, state: &State) {
     let (t, s) = (state.theme, state.scale);
     let place = |x: f32, y: f32, w: f32, h: f32| rect(x * s, y * s, w * s, h * s);
     canvas.fill(t.background);
-    let height = row_height(state.page);
-    for (index, row) in PAGES[state.page].iter().enumerate() {
+    let rows = rows(state.page, state.first_rule);
+    let height = row_height(rows.len());
+    for (index, row) in rows.iter().enumerate() {
         let y = TOP + height * index as f32;
         if index > 0 {
             let line = rect(MARGIN * s, (y * s).round(), (WIDTH - 2.0 * MARGIN) * s, s.round().max(1.0));
             canvas.round_rect(line, 0.0, t.border);
         }
-        let w = WIDTH - 2.0 * MARGIN - control_size(row.item).0;
+        if let Kind::Link = kind(row.item) {
+            continue; // рисует себя сама
+        }
+        let w = WIDTH - 2.0 * MARGIN - control_size(row.item, height).0;
         let (hint, color) = match state.note {
             Some(note) if note.item == row.item => (note.text, if note.error { t.error } else { t.accent }),
-            _ => (row.hint, t.dim),
+            _ => (row.hint.as_str(), t.dim),
         };
-        if hint.is_empty() {
-            canvas.text(row.title, place(MARGIN, y, w, height), &state.fonts.text, t.text, LEFT);
-        } else {
-            let middle = y + height / 2.0;
-            canvas.text(row.title, place(MARGIN, middle - 22.0, w, 24.0), &state.fonts.text, t.text, LEFT);
-            canvas.text(hint, place(MARGIN, middle + 1.0, w, 19.0), &state.fonts.hint, color, LEFT);
+        draw_title(canvas, state, place(MARGIN, y, w, height), &row.title, hint, color);
+    }
+    if rows.is_empty() {
+        let lines = ["Программа может всегда открываться на своём столе.", "Запустите её, нажмите «Добавить» и выберите из списка."];
+        for (index, line) in lines.iter().enumerate() {
+            let area = place(MARGIN, TOP + 130.0 + 28.0 * index as f32, WIDTH - 2.0 * MARGIN, 28.0);
+            canvas.text(line, area, &state.fonts.text, t.dim, CENTER);
         }
+    }
+}
+
+/// Название строки и пояснение под ним
+fn draw_title(canvas: &mut Canvas, state: &State, area: Rect, title: &str, hint: &str, hint_color: Color) {
+    let (t, s) = (state.theme, state.scale);
+    let Rect { x, y, w, h } = area;
+    if hint.is_empty() {
+        canvas.text(title, area, &state.fonts.text, t.text, LEFT);
+    } else {
+        let middle = y + h / 2.0;
+        canvas.text(title, rect(x, middle - 22.0 * s, w, 24.0 * s), &state.fonts.text, t.text, LEFT);
+        canvas.text(hint, rect(x, middle + 1.0 * s, w, 19.0 * s), &state.fonts.hint, hint_color, LEFT);
     }
 }
 
@@ -710,15 +889,34 @@ fn draw_control(canvas: &mut Canvas, state: &State, item: Item, hover: bool, foc
             }
             let empty = CAPTURING.get() != Some(item) && !is_digits(item) && !can_clear(item);
             let font = if empty { &state.fonts.text } else { &state.fonts.strong };
-            canvas.text(&keys_text(item), body, font, t.text, CENTER);
-            if can_clear(item) {
+            let cross = if can_clear(item) { full.h } else { 0.0 };
+            // с крестиком текст остаётся посередине, пока помещается
+            let text = keys_text(item);
+            let fits = canvas.text_width(&text, font) + 2.0 * cross <= body.w;
+            let area = if fits { body } else { rect(body.x + 6.0 * s, body.y, full.w - cross - 6.0 * s, body.h) };
+            canvas.text(&text, area, font, t.text, CENTER);
+            if cross > 0.0 {
                 let area = rect(full.w - full.h, 0.0, full.h, full.h);
                 canvas.text("✕", area, &state.fonts.hint, t.dim, CENTER);
             }
         }
         Kind::Button => {
             canvas.round_rect(body, radius, light_up(t.control));
-            canvas.text(button_text(state, item), body, &state.fonts.strong, t.text, CENTER);
+            canvas.text(&button_text(state, item), body, &state.fonts.strong, t.text, CENTER);
+        }
+        Kind::Link => {
+            let body = full.inset(RING * s);
+            if hover {
+                canvas.round_rect(body, radius, t.control);
+            }
+            let rows = rows(state.page, state.first_rule);
+            if let Some(row) = rows.iter().find(|row| row.item == item) {
+                let padding = LINK_PADDING * s;
+                let area = rect(padding, 0.0, full.w - 4.0 * padding, full.h);
+                draw_title(canvas, state, area, &row.title, &row.hint, t.dim);
+            }
+            let arrow = rect(full.w - 36.0 * s, -2.0 * s, 24.0 * s, full.h);
+            canvas.text("›", arrow, &state.fonts.arrow, t.dim, CENTER);
         }
     }
     if focused && KEYBOARD.get() && CAPTURING.get() != Some(item) {
@@ -749,8 +947,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             IDCANCEL => close_window(),
             // Enter нажимает элемент с фокусом
             IDOK => {
-                if let Some(item) = item_of(GetFocus()) {
-                    activate(item);
+                let focused = GetFocus();
+                if let Some(item) = item_of(focused) {
+                    activate(focused, item);
                 }
             }
             _ => {}
@@ -782,7 +981,7 @@ fn item_of(hwnd: HWND) -> Option<Item> {
 }
 
 unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let Some(item) = ITEMS.get(GetDlgCtrlID(hwnd) as usize).copied() else {
+    let Some(item) = item_of(hwnd) else {
         return DefWindowProcW(hwnd, msg, wp, lp);
     };
     let capturing = CAPTURING.get() == Some(item);
@@ -833,7 +1032,7 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             let _ = InvalidateRect(hwnd, None, false);
         }
         WM_KEYDOWN => match VIRTUAL_KEY(wp.0 as u16) {
-            VK_SPACE => activate(item),
+            VK_SPACE => activate(hwnd, item),
             VK_LEFT | VK_UP => step_choice(item, false),
             VK_RIGHT | VK_DOWN => step_choice(item, true),
             VK_DELETE if can_clear(item) => save_hotkey(item, Hotkey::default()),
@@ -869,18 +1068,23 @@ mod tests {
 
     #[test]
     fn single_keys_must_not_break_typing() {
-        let try_key = |mods, key| with_hotkey(DEFAULT, Item::Pin, Hotkey { mods, key });
+        let try_key = |mods, key| with_hotkey(DEFAULT, Item::Key(Action::Pin), Hotkey { mods, key });
         assert!(try_key(0, 'A' as u32).is_err());
         assert!(try_key(SHIFT, 'A' as u32).is_err());
         assert!(try_key(CTRL | ALT, 'A' as u32).is_ok());
         assert!(try_key(0, VK_F9.0 as u32).is_ok());
         assert!(try_key(ALT, '5' as u32).is_err());
-        assert_eq!(try_key(0, 0).unwrap().pin, Hotkey::default());
+        assert_eq!(try_key(0, 0).unwrap(), DEFAULT);
     }
 
     #[test]
-    fn every_item_has_one_control() {
-        let rows: Vec<Item> = PAGES.iter().flat_map(|page| page.iter()).map(|row| row.item).collect();
-        assert_eq!([rows, vec![Item::More, Item::Reset]].concat(), ITEMS);
+    fn every_action_has_one_row() {
+        let pages = [Page::Main, Page::More, Page::Browse, Page::Edit, Page::Windows];
+        let items: Vec<Item> = pages.iter().flat_map(|page| rows(*page, 0)).map(|row| row.item).collect();
+        for (action, name) in hotkeys::SINGLE {
+            let shown = items.iter().filter(|item| **item == Item::Key(action)).count();
+            assert_eq!(shown, 1, "{name}");
+        }
+        assert!(pages.iter().all(|page| (5..=6).contains(&rows(*page, 0).len())));
     }
 }

@@ -1,16 +1,15 @@
 //! Оверлей: номер стола (или короткое сообщение) поверх всех окон, затем плавно гаснет.
 use crate::paint::{paint_window, rect, Canvas, Font, Theme};
-use crate::win::{create_window, main_window, register_class};
+use crate::win::{create_window, cursor, main_window, monitor_at, register_class};
 use crate::{config, desktops, TIMER_OVERLAY};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const ALPHA: u8 = 235;
@@ -81,15 +80,9 @@ fn present(content: Content) {
     let config = config::get();
     let hwnd = window();
     unsafe {
-        let mut cursor = POINT::default();
-        let _ = GetCursorPos(&mut cursor);
-        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY);
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(monitor, &mut info);
-        let (mut dpi, mut dpi_y) = (96, 96);
-        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
-
-        let scale = dpi as f32 / 96.0 * config.overlay_size as f32 / 100.0;
+        let cursor = cursor();
+        let (area, monitor_scale) = monitor_at(cursor);
+        let scale = monitor_scale * config.overlay_size as f32 / 100.0;
         let (w, h) = match &content {
             Content::Desktop { name: Some(_), .. } => (WIDTH, HEIGHT + NAME_HEIGHT),
             Content::Desktop { .. } => (WIDTH, HEIGHT),
@@ -98,11 +91,10 @@ fn present(content: Content) {
                 (width + 48.0, MESSAGE_HEIGHT)
             }
         };
-        let area = info.rcWork;
         let (w, h) = ((w * scale).round() as i32, (h * scale).round() as i32);
         let (x, y) = if config.overlay_at_cursor {
             // под курсором, но целиком на мониторе
-            let below = cursor.y + (28.0 * dpi as f32 / 96.0) as i32;
+            let below = cursor.y + (28.0 * monitor_scale) as i32;
             let y = if below + h > area.bottom { cursor.y - h - 12 } else { below };
             (cursor.x - w / 2, y)
         } else {

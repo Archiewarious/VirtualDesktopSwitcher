@@ -1,13 +1,12 @@
 //! Значок в трее с номером текущего стола, меню и всплывающие уведомления.
-use crate::paint::{rect, Canvas, Font, Theme};
-use crate::win::{instance, main_window, message_box, registry_bytes};
+use crate::menu::{self, Entry};
+use crate::paint::{rect, Canvas, Font};
+use crate::win::{cursor, instance, main_window, message_box, registry_bytes};
 use crate::{config, desktops, hotkeys, install, quit, settings};
 use crate::{hotkeys::Action, APP_NAME, VERSION, WM_TRAY};
 use std::cell::Cell;
-use windows::core::{w, HSTRING, PCSTR, PCWSTR};
-use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+use windows::core::{w, PCWSTR};
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -134,62 +133,44 @@ const CMD_SETTINGS: usize = 1;
 const CMD_PAUSE: usize = 2;
 const CMD_UNINSTALL: usize = 3;
 const CMD_EXIT: usize = 4;
+/// CMD_ACTION + номер в ACTIONS
+const CMD_ACTION: usize = 50;
+const ACTIONS: [Action; 5] =
+    [Action::Create, Action::Rename, Action::ShiftLeft, Action::ShiftRight, Action::Remove];
 /// CMD_DESKTOP + номер стола
 const CMD_DESKTOP: usize = 100;
 
-/// Тёмное меню. Официального способа нет, все пользуются функцией №135 из uxtheme;
-/// если её не станет, меню просто останется светлым
-fn theme_menus() {
-    unsafe {
-        let Ok(module) = LoadLibraryW(w!("uxtheme.dll")) else { return };
-        if let Some(set_mode) = GetProcAddress(module, PCSTR(135 as _)) {
-            let set_mode: extern "system" fn(i32) -> i32 = std::mem::transmute(set_mode);
-            set_mode(if Theme::current().dark { 2 } else { 3 });
-        }
-        if let Some(flush) = GetProcAddress(module, PCSTR(136 as _)) {
-            let flush: extern "system" fn() = std::mem::transmute(flush);
-            flush();
-        }
-    }
-}
-
 fn show_menu() {
-    theme_menus();
-    let command = unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        let add = |id: usize, text: &str, checked: bool| {
-            let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
-            // & в имени стола — просто символ, а не подчёркивание
-            let _ = AppendMenuW(menu, flags, id, &HSTRING::from(text.replace('&', "&&")));
-        };
-        let separator = || {
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        };
-        for n in 0..desktops::count() {
+    let current = desktops::known_current();
+    let item = |id: usize, text: &str| Entry::Item(id, text.to_string(), false);
+    let mut entries: Vec<Entry> = (0..desktops::count())
+        .map(|n| {
             let name = desktops::name(n).map_or(String::new(), |name| format!(" — {name}"));
-            add(CMD_DESKTOP + n as usize, &format!("Стол {}{name}", n + 1), desktops::known_current() == Some(n));
-        }
-        separator();
-        add(CMD_SETTINGS, "Настройки", false);
-        add(CMD_PAUSE, "Пауза", hotkeys::is_paused());
-        separator();
-        if install::is_installed_copy() {
-            add(CMD_UNINSTALL, "Удалить программу", false);
-        }
-        add(CMD_EXIT, "Выход", false);
-        let _ = SetMenuDefaultItem(menu, CMD_SETTINGS as u32, 0);
+            Entry::Item(CMD_DESKTOP + n as usize, format!("Стол {}{name}", n + 1), current == Some(n))
+        })
+        .collect();
+    entries.extend([
+        item(CMD_ACTION, "Новый стол"),
+        Entry::Sub(
+            "Этот стол",
+            vec![
+                item(CMD_ACTION + 1, "Назвать"),
+                item(CMD_ACTION + 2, "Сдвинуть влево"),
+                item(CMD_ACTION + 3, "Сдвинуть вправо"),
+                item(CMD_ACTION + 4, "Удалить"),
+            ],
+        ),
+        Entry::Line,
+        item(CMD_SETTINGS, "Настройки"),
+        Entry::Item(CMD_PAUSE, "Пауза".to_string(), hotkeys::is_paused()),
+        Entry::Line,
+    ]);
+    if install::is_installed_copy() {
+        entries.push(item(CMD_UNINSTALL, "Удалить программу"));
+    }
+    entries.push(item(CMD_EXIT, "Выход"));
 
-        let mut cursor = POINT::default();
-        let _ = GetCursorPos(&mut cursor);
-        // без активного окна меню не закроется щелчком мимо него
-        let _ = SetForegroundWindow(main_window());
-        let flags = TPM_RETURNCMD | TPM_NONOTIFY;
-        let command = TrackPopupMenuEx(menu, flags.0, cursor.x, cursor.y, main_window(), None);
-        let _ = PostMessageW(main_window(), WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-        command.0 as usize
-    };
-    match command {
+    match menu::choose(main_window(), &entries, CMD_SETTINGS, cursor()) {
         CMD_SETTINGS => settings::show_window(),
         CMD_PAUSE => {
             hotkeys::toggle_pause();
@@ -202,6 +183,7 @@ fn show_menu() {
             }
         }
         CMD_EXIT => quit(),
+        id if (CMD_ACTION..CMD_DESKTOP).contains(&id) => desktops::run(ACTIONS[id - CMD_ACTION]),
         id if id >= CMD_DESKTOP => desktops::run(Action::Switch((id - CMD_DESKTOP) as u32)),
         _ => {}
     }

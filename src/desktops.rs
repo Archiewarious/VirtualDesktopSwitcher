@@ -1,12 +1,12 @@
 //! Переключение столов, перенос окон и возврат фокуса.
 use crate::hotkeys::Action;
 use crate::win::main_window;
-use crate::{config, overlay, tray, TIMER_FOCUS, WM_DESKTOPS_CHANGED};
+use crate::{config, overlay, rename, reorder, tray, TIMER_FOCUS, WM_DESKTOPS_CHANGED};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::time::Duration;
-use windows::core::w;
+use windows::core::{w, GUID};
 use windows::Win32::Foundation::{HWND, LPARAM, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::System::Registry::*;
@@ -27,11 +27,11 @@ struct PendingFocus {
 }
 
 thread_local! {
-    /// текущий и предыдущий стол
-    static CURRENT: Cell<Option<u32>> = const { Cell::new(None) };
-    static PREVIOUS: Cell<Option<u32>> = const { Cell::new(None) };
+    /// текущий стол: номер и постоянный id (номера меняются, когда столы двигают и удаляют)
+    static CURRENT: Cell<Option<(u32, GUID)>> = const { Cell::new(None) };
+    static PREVIOUS: Cell<Option<GUID>> = const { Cell::new(None) };
     /// стол -> последнее активное окно на нём
-    static LAST_ACTIVE: RefCell<HashMap<u32, HWND>> = RefCell::new(HashMap::new());
+    static LAST_ACTIVE: RefCell<HashMap<GUID, HWND>> = RefCell::new(HashMap::new());
     /// последнее перенесённое окно (для «вернуть»)
     static LAST_MOVED: Cell<Option<HWND>> = const { Cell::new(None) };
     /// новое переключение затирает прежнюю запись, так устаревший возврат фокуса отменяется
@@ -40,8 +40,17 @@ thread_local! {
 
 // ---- Состояние столов ----
 
-fn current() -> Option<u32> {
-    winvd::get_current_desktop().ok()?.get_index().ok()
+fn current() -> Option<(u32, GUID)> {
+    let desktop = winvd::get_current_desktop().ok()?;
+    Some((desktop.get_index().ok()?, desktop.get_id().ok()?))
+}
+
+fn current_number() -> Option<u32> {
+    current().map(|(n, _)| n)
+}
+
+fn id_of(n: u32) -> Option<GUID> {
+    winvd::get_desktop(n).get_id().ok()
 }
 
 pub fn count() -> u32 {
@@ -55,10 +64,10 @@ pub fn name(n: u32) -> Option<String> {
 
 /// Последний известный текущий стол
 pub fn known_current() -> Option<u32> {
-    CURRENT.get()
+    CURRENT.get().map(|(n, _)| n)
 }
 
-fn desktop_of(hwnd: HWND) -> Option<u32> {
+pub fn desktop_of(hwnd: HWND) -> Option<u32> {
     winvd::get_desktop_by_window(hwnd).ok()?.get_index().ok()
 }
 
@@ -92,21 +101,21 @@ pub fn start_watching() {
 
 /// Столы изменились: возможно, переключил не мы, а Win+Ctrl+стрелка или панель задач
 pub fn sync() {
-    if let Some(n) = current() {
-        let first = CURRENT.get().is_none();
-        if CURRENT.get() != Some(n) {
-            remember(n);
-            if !first {
-                overlay::show(n);
-            }
+    if let Some((n, id)) = current() {
+        let old = CURRENT.get();
+        remember(n, id);
+        if old.is_some_and(|(_, old)| old != id) {
+            overlay::show(n);
         }
     }
 }
 
-fn remember(n: u32) {
-    let old = CURRENT.replace(Some(n));
-    if old != Some(n) {
-        PREVIOUS.set(old);
+fn remember(n: u32, id: GUID) {
+    let old = CURRENT.replace(Some((n, id)));
+    if old != Some((n, id)) {
+        if let Some((_, old)) = old.filter(|(_, old)| *old != id) {
+            PREVIOUS.set(Some(old));
+        }
         tray::refresh_icon();
     }
 }
@@ -139,29 +148,59 @@ fn active_window_on(desktop: u32) -> Option<HWND> {
 // ---- Действия ----
 
 pub fn run(action: Action) {
-    let Some(cur) = current() else { return };
-    remember(cur); // стол могли только что сменить не мы, а весть об этом ещё в пути
+    let Some((cur, id)) = current() else { return };
+    remember(cur, id); // стол могли только что сменить не мы, а весть об этом ещё в пути
     match action {
         Action::Switch(n) => switch_to(cur, n),
         Action::Move(n) if n == cur => recall(cur),
         Action::Move(n) => move_window(cur, n),
         Action::Follow(n) => move_and_follow(cur, n),
         Action::Previous => {
-            if let Some(n) = PREVIOUS.get().filter(|&n| n < count()) {
+            let previous = PREVIOUS.get().and_then(|id| winvd::get_desktop(id).get_index().ok());
+            if let Some(n) = previous {
                 switch_to(cur, n);
             }
         }
-        Action::Left => {
-            if cur > 0 {
-                switch_to(cur, cur - 1);
+        Action::Left | Action::Right => {
+            if let Some(n) = neighbour(cur, action == Action::Right, config::get().wrap) {
+                switch_to(cur, n);
             }
         }
-        Action::Right => {
-            if cur + 1 < count() {
-                switch_to(cur, cur + 1);
+        Action::WindowLeft | Action::WindowRight => {
+            if let Some(n) = neighbour(cur, action == Action::WindowRight, config::get().wrap) {
+                move_and_follow(cur, n);
             }
         }
         Action::Pin => toggle_pin(),
+        Action::PinApp => toggle_pin_app(),
+        Action::OnTop => toggle_on_top(),
+        Action::Create => {
+            if let Some(n) = winvd::create_desktop().ok().and_then(|desktop| desktop.get_index().ok()) {
+                switch_to(cur, n);
+            }
+        }
+        Action::Remove => remove(cur, id),
+        Action::Rename => rename::show(cur, id),
+        Action::ShiftLeft | Action::ShiftRight => {
+            let target = neighbour(cur, action == Action::ShiftRight, false);
+            if let Some(n) = target.filter(|&n| reorder::move_desktop(id, n)) {
+                remember(n, id);
+                overlay::show(n);
+            }
+        }
+    }
+}
+
+fn neighbour(cur: u32, right: bool, wrap: bool) -> Option<u32> {
+    step(cur, count(), right, wrap)
+}
+
+fn step(cur: u32, count: u32, right: bool, wrap: bool) -> Option<u32> {
+    match right {
+        true if cur + 1 < count => Some(cur + 1),
+        true => (wrap && count > 1).then_some(0),
+        false if cur > 0 => Some(cur - 1),
+        false => (wrap && count > 1).then(|| count - 1),
     }
 }
 
@@ -169,20 +208,48 @@ fn switch_to(cur: u32, n: u32) {
     if n == cur || !ensure_desktop(n) {
         return;
     }
-    if let Some(hwnd) = active_window() {
-        LAST_ACTIVE.with_borrow_mut(|map| map.insert(cur, hwnd));
+    if let (Some(hwnd), Some((_, id))) = (active_window(), CURRENT.get()) {
+        LAST_ACTIVE.with_borrow_mut(|map| map.insert(id, hwnd));
     }
     PENDING.set(None);
     arrive(n);
-    if let Some(hwnd) = LAST_ACTIVE.with_borrow(|map| map.get(&n).copied()) {
+    focus_last(n);
+}
+
+/// Вернуть фокус окну, с которым работали на этом столе
+fn focus_last(n: u32) {
+    let last = id_of(n).and_then(|id| LAST_ACTIVE.with_borrow(|map| map.get(&id).copied()));
+    if let Some(hwnd) = last {
         focus(hwnd, n);
+    }
+}
+
+/// Удалить текущий стол; его окна окажутся на соседнем
+fn remove(cur: u32, id: GUID) {
+    let Some(n) = neighbour(cur, cur == 0, false) else {
+        overlay::show_message("Это единственный стол");
+        return;
+    };
+    let Some(target) = id_of(n) else { return };
+    PENDING.set(None);
+    arrive(n);
+    if winvd::remove_desktop(id, target).is_ok() {
+        PREVIOUS.set(None);
+        LAST_ACTIVE.with_borrow_mut(|map| map.remove(&id));
+        if let Some((n, id)) = current() {
+            remember(n, id);
+            overlay::show(n);
+            focus_last(n);
+        }
     }
 }
 
 fn arrive(n: u32) {
     if winvd::switch_desktop(n).is_ok() {
         overlay::show(n);
-        remember(n);
+        if let Some(id) = id_of(n) {
+            remember(n, id);
+        }
     }
 }
 
@@ -215,18 +282,64 @@ fn move_and_follow(cur: u32, n: u32) {
     }
     let _ = winvd::move_window_to_desktop(n, &hwnd);
     LAST_MOVED.set(Some(hwnd));
-    LAST_ACTIVE.with_borrow_mut(|map| map.insert(n, hwnd));
+    if let Some(id) = id_of(n) {
+        LAST_ACTIVE.with_borrow_mut(|map| map.insert(id, hwnd));
+    }
     arrive(n);
     focus(hwnd, n);
 }
 
+/// Отправить только что открытое окно на его стол. Ok(false) — оно уже там или стола нет,
+/// Err — Windows ещё не знает это окно
+pub fn send_new_window(hwnd: HWND, n: u32) -> Result<bool, ()> {
+    let now = desktop_of(hwnd).ok_or(())?;
+    if now == n || !ensure_desktop(n) {
+        return Ok(false);
+    }
+    winvd::move_window_to_desktop(n, &hwnd).map_err(|_| ())?;
+    if let Some(id) = id_of(n) {
+        LAST_ACTIVE.with_borrow_mut(|map| map.insert(id, hwnd));
+    }
+    Ok(true)
+}
+
+const REFUSED: &str = "Windows не даёт управлять этим окном";
+
 /// Показывать активное окно на всех столах или снова только на одном
 fn toggle_pin() {
     let Some(hwnd) = active_window() else { return };
-    let Ok(pinned) = winvd::is_pinned_window(hwnd) else { return };
+    let pinned = winvd::is_pinned_window(hwnd).unwrap_or(false);
     let done = if pinned { winvd::unpin_window(hwnd) } else { winvd::pin_window(hwnd) };
-    if done.is_ok() {
-        overlay::show_message(if pinned { "Окно только на этом столе" } else { "Окно на всех столах" });
+    overlay::show_message(match (done, pinned) {
+        (Err(_), _) => REFUSED,
+        (_, true) => "Окно только на этом столе",
+        (_, false) => "Окно на всех столах",
+    });
+}
+
+/// То же для всех окон программы, включая будущие
+fn toggle_pin_app() {
+    let Some(hwnd) = active_window() else { return };
+    let pinned = winvd::is_pinned_app(hwnd).unwrap_or(false);
+    let done = if pinned { winvd::unpin_app(hwnd) } else { winvd::pin_app(hwnd) };
+    overlay::show_message(match (done, pinned) {
+        (Err(_), _) => REFUSED,
+        (_, true) => "Программа больше не на всех столах",
+        (_, false) => "Программа на всех столах",
+    });
+}
+
+fn toggle_on_top() {
+    let Some(hwnd) = active_window() else { return };
+    unsafe {
+        let on_top = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        let place = if on_top { HWND_NOTOPMOST } else { HWND_TOPMOST };
+        let done = SetWindowPos(hwnd, place, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        overlay::show_message(match (done, on_top) {
+            (Err(_), _) => REFUSED,
+            (_, true) => "Окно больше не поверх всех",
+            (_, false) => "Окно поверх всех",
+        });
     }
 }
 
@@ -250,7 +363,7 @@ pub fn on_focus_timer() {
 
 fn try_focus(focus: PendingFocus) {
     let PendingFocus { hwnd, desktop, attempts } = focus;
-    if current() != Some(desktop) || is_cloaked(hwnd) {
+    if current_number() != Some(desktop) || is_cloaked(hwnd) {
         if attempts > 0 {
             schedule(PendingFocus { attempts: attempts - 1, ..focus }, FOCUS_RETRY_MS);
         }
@@ -275,7 +388,7 @@ fn try_focus(focus: PendingFocus) {
     }
 }
 
-fn activate(hwnd: HWND) {
+pub fn activate(hwnd: HWND) {
     unsafe {
         let foreground = GetForegroundWindow();
         if foreground.is_invalid() {
@@ -289,5 +402,22 @@ fn activate(hwnd: HWND) {
         let _ = SetForegroundWindow(hwnd);
         let _ = BringWindowToTop(hwnd);
         let _ = AttachThreadInput(me, other, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_to_neighbours() {
+        assert_eq!(step(1, 3, true, false), Some(2));
+        assert_eq!(step(2, 3, true, false), None);
+        assert_eq!(step(2, 3, true, true), Some(0));
+        assert_eq!(step(1, 3, false, false), Some(0));
+        assert_eq!(step(0, 3, false, false), None);
+        assert_eq!(step(0, 3, false, true), Some(2));
+        assert_eq!(step(0, 1, true, true), None);
+        assert_eq!(step(0, 1, false, true), None);
     }
 }

@@ -94,6 +94,10 @@ impl Font {
         }
         Font(unsafe { CreateFontIndirectW(&lf) })
     }
+
+    pub fn handle(&self) -> HFONT {
+        self.0
+    }
 }
 
 impl Drop for Font {

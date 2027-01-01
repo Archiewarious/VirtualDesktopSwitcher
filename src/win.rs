@@ -1,9 +1,12 @@
 //! Тонкие обёртки над Win32, общие для всех модулей.
 use std::cell::Cell;
 use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND};
+use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 thread_local! {
@@ -63,6 +66,44 @@ pub fn create_window(
         )
         .expect("CreateWindowEx")
     }
+}
+
+/// Монитор под курсором: рабочая область и масштаб (1.0 — это 100%)
+pub fn monitor_at(point: POINT) -> (RECT, f32) {
+    unsafe {
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(monitor, &mut info);
+        let (mut dpi, mut dpi_y) = (96, 96);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+        (info.rcWork, dpi as f32 / 96.0)
+    }
+}
+
+pub fn cursor() -> POINT {
+    let mut point = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut point) };
+    point
+}
+
+/// Место для окна с заголовком посередине монитора под курсором.
+/// `w` и `h` — размер содержимого при масштабе 100%
+pub fn place_on_screen(w: f32, h: f32, style: WINDOW_STYLE) -> ((i32, i32, i32, i32), f32) {
+    let (area, scale) = monitor_at(cursor());
+    let mut frame =
+        RECT { right: (w * scale).round() as i32, bottom: (h * scale).round() as i32, ..Default::default() };
+    let dpi = (scale * 96.0) as u32;
+    let _ = unsafe { AdjustWindowRectExForDpi(&mut frame, style, false, WINDOW_EX_STYLE(0), dpi) };
+    let (w, h) = (frame.right - frame.left, frame.bottom - frame.top);
+    let x = area.left + (area.right - area.left - w) / 2;
+    let y = area.top + (area.bottom - area.top - h) / 2;
+    ((x, y, w, h), scale)
+}
+
+pub fn use_dark_title(hwnd: HWND, dark: bool) {
+    let dark = BOOL::from(dark);
+    let value = &dark as *const BOOL as *const std::ffi::c_void;
+    let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, value, 4) };
 }
 
 pub fn message_box(text: &str, title: &str, flags: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {

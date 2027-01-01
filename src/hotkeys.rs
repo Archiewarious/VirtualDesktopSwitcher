@@ -4,7 +4,7 @@
 //! оно перехватывается клавиатурным хуком (так же делал AutoHotkey).
 use crate::config::{self, Config, Hotkey};
 use crate::win::{instance, main_window};
-use crate::{tray, WM_HOOK_HOTKEY};
+use crate::{rules, tray, wheel, WM_HOOK_HOTKEY};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
@@ -29,20 +29,52 @@ pub enum Action {
     Previous,
     Left,
     Right,
+    /// перейти на соседний стол вместе с окном
+    WindowLeft,
+    WindowRight,
     Pin,
+    PinApp,
+    OnTop,
+    Create,
+    Remove,
+    Rename,
+    /// поменять стол местами с соседним
+    ShiftLeft,
+    ShiftRight,
+}
+
+/// Действия с одной клавишей и их имена в settings.ini
+pub const SINGLE: [(Action, &str); 13] = [
+    (Action::Previous, "Previous"),
+    (Action::Left, "Left"),
+    (Action::Right, "Right"),
+    (Action::WindowLeft, "WindowLeft"),
+    (Action::WindowRight, "WindowRight"),
+    (Action::Pin, "Pin"),
+    (Action::PinApp, "PinApp"),
+    (Action::OnTop, "OnTop"),
+    (Action::Create, "NewDesktop"),
+    (Action::Remove, "RemoveDesktop"),
+    (Action::Rename, "RenameDesktop"),
+    (Action::ShiftLeft, "DesktopLeft"),
+    (Action::ShiftRight, "DesktopRight"),
+];
+
+/// Место действия в списке SINGLE и в Config::keys
+pub fn key_index(action: Action) -> usize {
+    SINGLE.iter().position(|(known, _)| *known == action).expect("действие с одной клавишей")
 }
 
 fn bindings(c: &Config) -> Vec<(Hotkey, Action)> {
-    let mut list = Vec::with_capacity(31);
+    let mut list = Vec::with_capacity(27 + SINGLE.len());
     for n in 0..9 {
         let key = '1' as u32 + n;
         list.push((Hotkey { mods: c.switch_mods, key }, Action::Switch(n)));
         list.push((Hotkey { mods: c.move_mods, key }, Action::Move(n)));
         list.push((Hotkey { mods: c.follow_mods, key }, Action::Follow(n)));
     }
-    let single =
-        [(c.previous, Action::Previous), (c.left, Action::Left), (c.right, Action::Right), (c.pin, Action::Pin)];
-    list.extend(single.into_iter().filter(|(hotkey, _)| hotkey.key != 0));
+    let single = c.keys.iter().zip(SINGLE).filter(|(hotkey, _)| hotkey.key != 0);
+    list.extend(single.map(|(hotkey, (action, _))| (*hotkey, action)));
     list
 }
 
@@ -73,6 +105,8 @@ pub fn is_paused() -> bool {
 pub fn toggle_pause() {
     PAUSED.set(!PAUSED.get());
     apply();
+    wheel::apply();
+    rules::apply();
 }
 
 pub fn action(id: usize) -> Option<Action> {
@@ -252,11 +286,15 @@ mod tests {
     fn finds_conflicts() {
         let same_mods = Config { move_mods: ALT, ..DEFAULT };
         assert!(has_conflict(&same_mods));
-        let digit_taken = Config { pin: Hotkey { mods: ALT, key: '3' as u32 }, ..DEFAULT };
-        assert!(has_conflict(&digit_taken));
-        let arrows = Hotkey { mods: CTRL | ALT, key: VK_LEFT.0 as u32 };
-        assert!(!has_conflict(&Config { left: arrows, ..DEFAULT }));
-        assert!(has_conflict(&Config { left: arrows, right: arrows, ..DEFAULT }));
+        let with = |keys: &[(Action, Hotkey)]| {
+            let mut config = DEFAULT;
+            keys.iter().for_each(|(action, hotkey)| config.keys[key_index(*action)] = *hotkey);
+            config
+        };
+        assert!(has_conflict(&with(&[(Action::Pin, Hotkey { mods: ALT, key: '3' as u32 })])));
+        let arrow = Hotkey { mods: CTRL | ALT, key: VK_LEFT.0 as u32 };
+        assert!(!has_conflict(&with(&[(Action::Left, arrow)])));
+        assert!(has_conflict(&with(&[(Action::Left, arrow), (Action::ShiftRight, arrow)])));
     }
 
     #[test]

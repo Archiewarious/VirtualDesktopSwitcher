@@ -13,10 +13,15 @@ mod config;
 mod desktops;
 mod hotkeys;
 mod install;
+mod menu;
 mod overlay;
 mod paint;
+mod rename;
+mod reorder;
+mod rules;
 mod settings;
 mod tray;
+mod wheel;
 mod win;
 
 use std::cell::Cell;
@@ -49,12 +54,14 @@ pub const WELCOME_ARG: &str = "/welcome";
 pub const TIMER_FOCUS: usize = 1;
 pub const TIMER_OVERLAY: usize = 2;
 const TIMER_CONNECT: usize = 3;
+pub const TIMER_RULES: usize = 4;
 
 /// Сообщения главного окна
 pub const WM_TRAY: u32 = WM_APP;
 pub const WM_HOOK_HOTKEY: u32 = WM_APP + 1;
 pub const WM_DESKTOPS_CHANGED: u32 = WM_APP + 2;
 pub const WM_SHOW_SETTINGS: u32 = WM_APP + 3;
+pub const WM_WHEEL: u32 = WM_APP + 4;
 
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_default();
@@ -100,6 +107,8 @@ fn run(arg: &str) {
         init_com();
         connect();
         desktops::start_watching();
+        rules::apply();
+        wheel::apply();
         overlay::warm_up();
         if arg == WELCOME_ARG {
             tray::notify("Программа работает. Alt + 1…9 — столы, настройки — по щелчку на значке.", NIIF_INFO);
@@ -107,7 +116,7 @@ fn run(arg: &str) {
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            if settings::is_dialog_message(&msg) {
+            if settings::is_dialog_message(&msg) || rename::is_dialog_message(&msg) {
                 continue;
             }
             let _ = TranslateMessage(&msg);
@@ -153,9 +162,11 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             TIMER_FOCUS => desktops::on_focus_timer(),
             TIMER_OVERLAY => overlay::on_timer(),
             TIMER_CONNECT => connect(),
+            TIMER_RULES => rules::on_timer(),
             _ => {}
         },
         WM_DESKTOPS_CHANGED => desktops::sync(),
+        WM_WHEEL => wheel::on_wheel(lp.0 as i32),
         WM_TRAY => tray::on_event(lp.0 as u32),
         WM_SHOW_SETTINGS => {
             settings::show_window();
@@ -168,6 +179,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_CLOSE => quit(),
         _ if msg == tray::taskbar_created_message() => connect(),
+        _ if msg == rules::shell_message() => rules::on_shell_event(wp.0, HWND(lp.0 as _)),
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     LRESULT(0)
