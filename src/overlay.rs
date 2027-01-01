@@ -142,7 +142,7 @@ fn set_alpha(hwnd: HWND, alpha: u8) {
 }
 
 fn message_font(scale: f32) -> Font {
-    Font::new("Segoe UI Variable Text", 19.0 * scale, 600)
+    Font::new("Segoe UI Semibold", 19.0 * scale, 600)
 }
 
 fn draw(canvas: &mut Canvas, view: &View) {
@@ -155,11 +155,11 @@ fn draw(canvas: &mut Canvas, view: &View) {
             canvas.text(text, rect(0.0, 0.0, w, h), &message_font(s), theme.text, centered);
         }
         Content::Desktop { number, count, name } => {
-            let font = Font::new("Segoe UI", 92.0 * s, 700);
+            let font = Font::new("Segoe UI Semibold", 92.0 * s, 600);
             let area = rect(0.0, 0.0, w, 118.0 * s);
             canvas.text(&number.to_string(), area, &font, theme.text, centered);
             if let Some(name) = name {
-                let font = Font::new("Segoe UI Variable Text", 17.0 * s, 400);
+                let font = Font::new("Segoe UI", 17.0 * s, 400);
                 let area = rect(12.0 * s, 112.0 * s, w - 24.0 * s, NAME_HEIGHT * s);
                 canvas.text(name, area, &font, theme.dim, centered);
             }

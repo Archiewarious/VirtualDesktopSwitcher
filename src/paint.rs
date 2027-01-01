@@ -22,7 +22,6 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
 pub struct Theme {
     pub dark: bool,
     pub background: Color,
-    pub card: Color,
     pub border: Color,
     pub control: Color,
     pub text: Color,
@@ -54,7 +53,6 @@ impl Theme {
             Theme {
                 dark,
                 background: 0x202020,
-                card: 0x2B2B2B,
                 border: 0x3D3D3D,
                 control: 0x3A3A3A,
                 text: 0xFFFFFF,
@@ -67,7 +65,6 @@ impl Theme {
             Theme {
                 dark,
                 background: 0xF3F3F3,
-                card: 0xFCFCFC,
                 border: 0xD9D9D9,
                 control: 0xEAEAEA,
                 text: 0x1A1A1A,

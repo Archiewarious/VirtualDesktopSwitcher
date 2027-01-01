@@ -42,8 +42,6 @@ pub const TASK_NAME: &str =
 
 /// Запуск Планировщиком при входе в Windows
 pub const AUTOSTART_ARG: &str = "/autostart";
-/// Заменить работающую копию
-pub const RESTART_ARG: &str = "/restart";
 /// Первый запуск после установки
 pub const WELCOME_ARG: &str = "/welcome";
 
@@ -74,7 +72,7 @@ fn main() {
         return;
     }
     if let Some(running) = install::running_copy() {
-        if arg == AUTOSTART_ARG || arg != RESTART_ARG && install::show_settings_of(running) {
+        if arg == AUTOSTART_ARG || install::show_settings_of(running) {
             return;
         }
         install::close_running_copy();

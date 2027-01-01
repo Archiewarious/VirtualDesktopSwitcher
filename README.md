@@ -6,7 +6,7 @@ Switch Windows virtual desktops with `Alt+1…9` and move windows between them. 
 
 [По-русски](#по-русски)
 
-![Settings window, dark and light](docs/settings.png)
+![Settings: main screen and more settings](docs/settings.png)
 
 ## Hotkeys
 
@@ -21,7 +21,7 @@ Four more actions have no keys until you set them: previous desktop, desktop to 
 
 ## What else it does
 
-- Shows the desktop number on screen for a moment, with the desktop name if you gave it one. Size, duration and position (center or next to the cursor) are adjustable.
+- Shows the desktop number on screen for a moment, with the desktop name if you gave it one. It can appear in the center or next to the cursor, in three sizes.
 - Shows the current desktop number on the tray icon.
 - Returns focus to the window you used last on each desktop.
 - Creates missing desktops on demand: with this option on, `Alt+7` works even if you have only three.
@@ -36,7 +36,9 @@ Four more actions have no keys until you set them: previous desktop, desktop to 
 1. Download `VirtualDesktopSwitcher.exe` from [Releases](../../releases).
 2. Run it. It copies itself to `%LocalAppData%\VirtualDesktopSwitcher` and starts. Administrator rights are not needed.
 
-Click the tray icon to open the settings, right-click it for the menu. To update, run the newer `.exe`: your settings stay.
+Click the tray icon to open the settings. To change a hotkey, click it and press the new one. Right-click the icon for the list of desktops, pause and exit. To update, run the newer `.exe`: your settings stay.
+
+A few rare options live only in `settings.ini` next to the program: `ShowMs` (how long the number stays, in milliseconds), `ShowName` and `TrayNumber` (`0` or `1`). Restart the program after editing the file.
 
 The interface is in Russian for now.
 
@@ -83,7 +85,7 @@ Desktop switching is built on [winvd](https://github.com/Ciantic/VirtualDesktopA
 
 ## Что ещё умеет
 
-- Ненадолго показывает номер стола на экране и его название, если оно задано. Размер, время и место (в центре или у курсора) настраиваются.
+- Ненадолго показывает номер стола на экране и его название, если оно задано. Показывать можно в центре или у курсора, размеров три.
 - Показывает номер текущего стола на значке в трее.
 - Возвращает фокус окну, с которым вы работали на этом столе.
 - По желанию создаёт недостающие столы: `Alt+7` сработает, даже если столов всего три.
@@ -96,7 +98,9 @@ Desktop switching is built on [winvd](https://github.com/Ciantic/VirtualDesktopA
 1. Скачайте `VirtualDesktopSwitcher.exe` со страницы [Releases](../../releases).
 2. Запустите. Программа скопирует себя в `%LocalAppData%\VirtualDesktopSwitcher` и начнёт работать. Права администратора не нужны.
 
-Щелчок по значку в трее открывает настройки, правая кнопка — меню. Чтобы обновиться, запустите новый `.exe`: настройки сохранятся.
+Щелчок по значку в трее открывает настройки. Чтобы сменить сочетание, щёлкните по нему и нажмите новое. По правой кнопке — список столов, пауза и выход. Чтобы обновиться, запустите новый `.exe`: настройки сохранятся.
+
+Несколько редких параметров есть только в файле `settings.ini` рядом с программой: `ShowMs` (сколько миллисекунд держится номер), `ShowName` (название стола) и `TrayNumber` (номер на значке), последние два — `0` или `1`. После правки файла запустите программу заново.
 
 Windows может предупредить о неизвестном издателе: файл не подписан. Выберите **Подробнее → Выполнить в любом случае** или соберите программу сами.
 

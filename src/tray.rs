@@ -1,8 +1,8 @@
 //! Значок в трее с номером текущего стола, меню и всплывающие уведомления.
 use crate::paint::{rect, Canvas, Font, Theme};
 use crate::win::{instance, main_window, message_box, registry_bytes};
-use crate::{autostart, config, desktops, hotkeys, install, quit, settings};
-use crate::{hotkeys::Action, APP_NAME, RESTART_ARG, VERSION, WM_TRAY};
+use crate::{config, desktops, hotkeys, install, quit, settings};
+use crate::{hotkeys::Action, APP_NAME, VERSION, WM_TRAY};
 use std::cell::Cell;
 use windows::core::{w, HSTRING, PCSTR, PCWSTR};
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
@@ -56,7 +56,7 @@ pub fn refresh_icon() -> bool {
         resource_icon(if hotkeys::is_paused() { ICON_PAUSED } else { ICON_APP }, size)
     });
     let state = match current {
-        _ if hotkeys::is_paused() => "хоткеи на паузе".to_string(),
+        _ if hotkeys::is_paused() => "на паузе".to_string(),
         Some(n) => format!("стол {}", n + 1),
         None => format!("v{VERSION}"),
     };
@@ -132,10 +132,8 @@ pub fn on_event(event: u32) {
 
 const CMD_SETTINGS: usize = 1;
 const CMD_PAUSE: usize = 2;
-const CMD_STARTUP: usize = 3;
-const CMD_RESTART: usize = 4;
-const CMD_UNINSTALL: usize = 5;
-const CMD_EXIT: usize = 6;
+const CMD_UNINSTALL: usize = 3;
+const CMD_EXIT: usize = 4;
 /// CMD_DESKTOP + номер стола
 const CMD_DESKTOP: usize = 100;
 
@@ -157,7 +155,6 @@ fn theme_menus() {
 
 fn show_menu() {
     theme_menus();
-    let autostart = autostart::is_enabled();
     let command = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let add = |id: usize, text: &str, checked: bool| {
@@ -169,15 +166,13 @@ fn show_menu() {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         };
         for n in 0..desktops::count() {
-            let name = desktops::name(n).unwrap_or_else(|| "Рабочий стол".to_string());
-            add(CMD_DESKTOP + n as usize, &format!("{}  {name}", n + 1), desktops::known_current() == Some(n));
+            let name = desktops::name(n).map_or(String::new(), |name| format!(" — {name}"));
+            add(CMD_DESKTOP + n as usize, &format!("Стол {}{name}", n + 1), desktops::known_current() == Some(n));
         }
         separator();
-        add(CMD_SETTINGS, "Настройки...", false);
-        add(CMD_PAUSE, "Приостановить хоткеи", hotkeys::is_paused());
-        add(CMD_STARTUP, "Запускать при входе в Windows", autostart);
+        add(CMD_SETTINGS, "Настройки", false);
+        add(CMD_PAUSE, "Пауза", hotkeys::is_paused());
         separator();
-        add(CMD_RESTART, "Перезапустить", false);
         if install::is_installed_copy() {
             add(CMD_UNINSTALL, "Удалить программу", false);
         }
@@ -199,11 +194,6 @@ fn show_menu() {
         CMD_PAUSE => {
             hotkeys::toggle_pause();
             refresh_icon();
-        }
-        CMD_STARTUP => install::set_autostart(!autostart),
-        CMD_RESTART => {
-            quit();
-            install::start_self(RESTART_ARG);
         }
         CMD_UNINSTALL => {
             let question = "Удалить Virtual Desktop Switcher с компьютера?";

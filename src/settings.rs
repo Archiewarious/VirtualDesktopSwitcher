@@ -6,7 +6,7 @@ use crate::config::{self, Config, Hotkey, ThemeChoice, DEFAULT};
 use crate::hotkeys::{self, ALT, CTRL, SHIFT, WIN};
 use crate::paint::{mix, paint_window, rect, Canvas, Font, Theme};
 use crate::win::{create_window, register_class};
-use crate::{autostart, desktops, install, overlay, tray, APP_NAME, VERSION};
+use crate::{autostart, desktops, install, overlay, APP_NAME};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use windows::core::{w, HSTRING, PCWSTR};
@@ -22,44 +22,36 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Item {
-    Page,
     Switch,
     Move,
     Follow,
+    Show,
+    Autostart,
     Previous,
     Left,
     Right,
     Pin,
-    Overlay,
-    Name,
     Size,
-    Time,
-    Place,
-    Autostart,
     Create,
-    Number,
     Theme,
+    More,
     Reset,
 }
 
-const ITEMS: [Item; 18] = [
-    Item::Page,
+const ITEMS: [Item; 14] = [
     Item::Switch,
     Item::Move,
     Item::Follow,
+    Item::Show,
+    Item::Autostart,
     Item::Previous,
     Item::Left,
     Item::Right,
     Item::Pin,
-    Item::Overlay,
-    Item::Name,
     Item::Size,
-    Item::Time,
-    Item::Place,
-    Item::Autostart,
     Item::Create,
-    Item::Number,
     Item::Theme,
+    Item::More,
     Item::Reset,
 ];
 
@@ -73,27 +65,23 @@ const fn row(item: Item, title: &'static str, hint: &'static str) -> Row {
     Row { item, title, hint }
 }
 
-const PAGES: [&[Row]; 3] = [
+/// Главное — сразу, редкое — за кнопкой «Ещё настройки». Название стола, время показа
+/// и номер на значке меняются только в settings.ini
+const PAGES: [&[Row]; 2] = [
     &[
         row(Item::Switch, "Перейти на стол", ""),
-        row(Item::Move, "Перенести окно на стол", "Сам остаёшься на месте"),
-        row(Item::Follow, "Перенести окно и перейти", ""),
-        row(Item::Previous, "Предыдущий стол", "Туда и обратно одной клавишей"),
+        row(Item::Move, "Отправить окно на стол", "Цифра текущего стола вернёт окно"),
+        row(Item::Follow, "Перейти вместе с окном", ""),
+        row(Item::Show, "Номер стола на экране", ""),
+        row(Item::Autostart, "Запускать вместе с Windows", ""),
+    ],
+    &[
+        row(Item::Previous, "Предыдущий стол", ""),
         row(Item::Left, "Стол слева", ""),
         row(Item::Right, "Стол справа", ""),
-        row(Item::Pin, "Окно на всех столах", "Повторное нажатие отменяет"),
-    ],
-    &[
-        row(Item::Overlay, "Показывать при переключении", ""),
-        row(Item::Name, "Название стола", "Если столу дано имя"),
-        row(Item::Size, "Размер", ""),
-        row(Item::Time, "Время показа", ""),
-        row(Item::Place, "Место", ""),
-    ],
-    &[
-        row(Item::Autostart, "Запускать при входе в Windows", ""),
-        row(Item::Create, "Создавать недостающие столы", "Alt + 7 создаст столы до седьмого"),
-        row(Item::Number, "Номер стола на значке в трее", ""),
+        row(Item::Pin, "Окно на всех столах", ""),
+        row(Item::Size, "Размер номера", ""),
+        row(Item::Create, "Создавать недостающие столы", ""),
         row(Item::Theme, "Оформление", ""),
     ],
 ];
@@ -107,13 +95,11 @@ enum Kind {
 
 fn kind(item: Item) -> Kind {
     match item {
-        Item::Page => Kind::Choice(&[("Клавиши", 0), ("Оверлей", 1), ("Общие", 2)]),
-        Item::Size => Kind::Choice(&[("75%", 75), ("100%", 100), ("150%", 150), ("200%", 200)]),
-        Item::Time => Kind::Choice(&[("0,5 с", 500), ("0,9 с", 850), ("1,5 с", 1500), ("3 с", 3000)]),
-        Item::Place => Kind::Choice(&[("В центре", 0), ("У курсора", 1)]),
-        Item::Theme => Kind::Choice(&[("Системное", 0), ("Тёмное", 1), ("Светлое", 2)]),
-        Item::Overlay | Item::Name | Item::Autostart | Item::Create | Item::Number => Kind::Toggle,
-        Item::Reset => Kind::Button,
+        Item::Show => Kind::Choice(&[("Нет", 0), ("В центре", 1), ("У курсора", 2)]),
+        Item::Size => Kind::Choice(&[("Обычный", 100), ("Крупный", 150), ("Огромный", 200)]),
+        Item::Theme => Kind::Choice(&[("Авто", 0), ("Тёмное", 1), ("Светлое", 2)]),
+        Item::Autostart | Item::Create => Kind::Toggle,
+        Item::More | Item::Reset => Kind::Button,
         _ => Kind::Keys,
     }
 }
@@ -142,10 +128,10 @@ fn with_hotkey(mut c: Config, item: Item, pressed: Hotkey) -> Result<Config, &'s
     let Hotkey { mods, key } = pressed;
     if is_digits(item) {
         if !('1' as u32..='9' as u32).contains(&key) || mods == 0 {
-            return Err("Здесь нужны Ctrl, Alt или Shift вместе с цифрой от 1 до 9.");
+            return Err("Нужны Ctrl, Alt или Shift и цифра 1–9");
         }
     } else if key != 0 && mods & (CTRL | ALT | WIN) == 0 && !is_safe_alone(key) {
-        return Err("Добавьте Ctrl или Alt: иначе эта клавиша перестанет печатать.");
+        return Err("Добавьте Ctrl или Alt");
     }
     match item {
         Item::Switch => c.switch_mods = mods,
@@ -158,7 +144,7 @@ fn with_hotkey(mut c: Config, item: Item, pressed: Hotkey) -> Result<Config, &'s
         _ => {}
     }
     if hotkeys::has_conflict(&c) {
-        return Err("Это сочетание уже занято другим действием.");
+        return Err("Уже занято другим действием");
     }
     Ok(c)
 }
@@ -171,9 +157,17 @@ fn is_safe_alone(key: u32) -> bool {
 // ---- Состояние окна ----
 
 struct Fonts {
-    title: Font,
+    text: Font,
     strong: Font,
     hint: Font,
+}
+
+/// Пояснение под строкой: что нажать или почему не вышло
+#[derive(Clone, Copy)]
+struct Note {
+    item: Item,
+    text: &'static str,
+    error: bool,
 }
 
 struct State {
@@ -183,7 +177,7 @@ struct State {
     theme: Theme,
     fonts: Fonts,
     autostart: bool,
-    message: &'static str,
+    note: Option<Note>,
     controls: Vec<(Item, HWND)>,
 }
 
@@ -192,6 +186,8 @@ thread_local! {
     /// поле, которое сейчас ждёт сочетание клавиш
     static CAPTURING: Cell<Option<Item>> = const { Cell::new(None) };
     static HOVER: Cell<Option<HWND>> = const { Cell::new(None) };
+    /// окном управляют с клавиатуры: рамка вокруг элемента с фокусом нужна только тогда
+    static KEYBOARD: Cell<bool> = const { Cell::new(false) };
 }
 
 fn window() -> Option<HWND> {
@@ -200,45 +196,46 @@ fn window() -> Option<HWND> {
 
 fn fonts(scale: f32) -> Fonts {
     Fonts {
-        title: Font::new("Segoe UI Variable Text", 15.0 * scale, 400),
-        strong: Font::new("Segoe UI Variable Text", 14.0 * scale, 600),
-        hint: Font::new("Segoe UI Variable Text", 13.0 * scale, 400),
+        text: Font::new("Segoe UI", 16.0 * scale, 400),
+        strong: Font::new("Segoe UI Semibold", 15.0 * scale, 600),
+        hint: Font::new("Segoe UI", 13.0 * scale, 400),
     }
 }
 
 /// Клавиатура в окне: Tab, Enter, Esc
 pub fn is_dialog_message(msg: &MSG) -> bool {
-    window().is_some_and(|hwnd| unsafe { IsDialogMessageW(hwnd, msg).as_bool() })
+    let Some(hwnd) = window() else { return false };
+    let moves = [VK_TAB, VK_SPACE, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN];
+    if msg.message == WM_KEYDOWN && moves.contains(&VIRTUAL_KEY(msg.wParam.0 as u16)) {
+        KEYBOARD.set(true);
+    }
+    unsafe { IsDialogMessageW(hwnd, msg).as_bool() }
 }
 
 // ---- Размеры для масштаба 100% ----
 
-const WIDTH: f32 = 540.0;
-const MARGIN: f32 = 20.0;
-const TABS_HEIGHT: f32 = 36.0;
-const CARD_TOP: f32 = MARGIN + TABS_HEIGHT + 16.0;
-const ROW: f32 = 54.0;
-const FOOTER: f32 = 62.0;
-const PADDING: f32 = 16.0;
+const WIDTH: f32 = 580.0;
+const MARGIN: f32 = 28.0;
+const TOP: f32 = 14.0;
+/// Высота одна для обеих страниц: окно не прыгает, а «Ещё настройки» и «Назад» — на одном месте
+const ROWS_HEIGHT: f32 = 350.0;
+const FOOTER: f32 = 80.0;
+const HEIGHT: f32 = TOP + ROWS_HEIGHT + FOOTER;
+/// Запас вокруг элемента под рамку фокуса
+const RING: f32 = 3.0;
 
-/// Высота одна для всех страниц, чтобы окно не прыгало при переходе
-const HEIGHT: f32 = CARD_TOP + ROW * 7.0 + FOOTER;
-
-fn row_top(index: usize) -> f32 {
-    CARD_TOP + ROW * index as f32
+fn row_height(page: usize) -> f32 {
+    ROWS_HEIGHT / PAGES[page].len() as f32
 }
 
 fn control_size(item: Item) -> (f32, f32) {
-    match kind(item) {
-        Kind::Toggle => (52.0, 32.0),
-        Kind::Choice(options) => match item {
-            Item::Page => (WIDTH - 2.0 * MARGIN, TABS_HEIGHT),
-            Item::Theme => (330.0, 34.0),
-            _ => (options.len() as f32 * if options.len() > 2 { 68.0 } else { 104.0 }, 34.0),
-        },
-        Kind::Keys => (232.0, 36.0),
-        Kind::Button => (170.0, 34.0),
-    }
+    let (w, h) = match kind(item) {
+        Kind::Toggle => (46.0, 24.0),
+        Kind::Choice(_) => (318.0, 36.0),
+        Kind::Keys => (190.0, 36.0),
+        Kind::Button => (150.0, 36.0),
+    };
+    (w + 2.0 * RING, h + 2.0 * RING)
 }
 
 // ---- Открыть, закрыть, обновить ----
@@ -282,14 +279,15 @@ pub fn show_window() {
             theme: Theme::current(),
             fonts: fonts(scale),
             autostart: autostart::is_enabled(),
-            message: "",
+            note: None,
             controls: Vec::new(),
         }));
         theme_title_bar();
         build_controls();
         let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(hwnd);
-        focus_item(Item::Page);
+        KEYBOARD.set(false);
+        focus_first();
     }
 }
 
@@ -321,21 +319,26 @@ fn build_controls() {
     }) else {
         return;
     };
-    let keep_tabs = old.iter().find(|(item, _)| *item == Item::Page).copied();
+    // кнопка перехода остаётся той же, чтобы не терять фокус
+    let more = old.iter().find(|(item, _)| *item == Item::More).copied();
     for (item, hwnd) in old {
-        if item != Item::Page {
+        if item != Item::More {
             let _ = unsafe { DestroyWindow(hwnd) };
         }
     }
 
-    let mut places = vec![(Item::Page, MARGIN, MARGIN)];
+    let mut places = Vec::new();
+    let row_height = row_height(page);
     for (index, row) in PAGES[page].iter().enumerate() {
         let (w, h) = control_size(row.item);
-        places.push((row.item, WIDTH - MARGIN - PADDING - w, row_top(index) + (ROW - h) / 2.0));
+        let y = TOP + row_height * index as f32 + (row_height - h) / 2.0;
+        places.push((row.item, WIDTH - MARGIN + RING - w, y));
     }
-    if page == 2 {
-        let (w, h) = control_size(Item::Reset);
-        places.push((Item::Reset, WIDTH - MARGIN - w, HEIGHT - (FOOTER + h) / 2.0));
+    let (w, h) = control_size(Item::More);
+    let y = HEIGHT - (FOOTER + h) / 2.0;
+    places.push((Item::More, MARGIN - RING, y));
+    if page == 1 {
+        places.push((Item::Reset, WIDTH - MARGIN + RING - w, y));
     }
     let controls: Vec<(Item, HWND)> = places
         .into_iter()
@@ -343,9 +346,10 @@ fn build_controls() {
             let px = |value: f32| (value * scale).round() as i32;
             let (w, h) = control_size(item);
             let place = (px(x), px(y), px(w), px(h));
-            if let (Item::Page, Some((_, tabs))) = (item, keep_tabs) {
-                let _ = unsafe { MoveWindow(tabs, place.0, place.1, place.2, place.3, true) };
-                return (item, tabs);
+            if let (Item::More, Some((_, hwnd))) = (item, more) {
+                // в самый низ: порядок окон — это порядок перехода по Tab
+                let _ = unsafe { SetWindowPos(hwnd, HWND_BOTTOM, place.0, place.1, place.2, place.3, SWP_NOACTIVATE) };
+                return (item, hwnd);
             }
             let id = ITEMS.iter().position(|known| *known == item).unwrap_or(0);
             let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
@@ -373,12 +377,9 @@ fn repaint() {
     let _ = unsafe { RedrawWindow(hwnd, None, None, RDW_INVALIDATE | RDW_ALLCHILDREN) };
 }
 
-fn focus_item(item: Item) {
-    let control = STATE.with_borrow(|state| {
-        let controls = &state.as_ref()?.controls;
-        controls.iter().find(|(known, _)| *known == item).map(|(_, hwnd)| *hwnd)
-    });
-    if let Some(hwnd) = control {
+fn focus_first() {
+    let first = STATE.with_borrow(|state| state.as_ref()?.controls.first().map(|(_, hwnd)| *hwnd));
+    if let Some(hwnd) = first {
         let _ = unsafe { SetFocus(hwnd) };
     }
 }
@@ -408,10 +409,10 @@ pub fn refresh() {
     }
 }
 
-fn set_message(message: &'static str) {
+fn set_note(note: Option<Note>) {
     STATE.with_borrow_mut(|state| {
         if let Some(state) = state {
-            state.message = message;
+            state.note = note;
         }
     });
 }
@@ -419,12 +420,8 @@ fn set_message(message: &'static str) {
 // ---- Значения ----
 
 fn is_on(item: Item) -> bool {
-    let c = config::get();
     match item {
-        Item::Overlay => c.overlay,
-        Item::Name => c.overlay_name,
-        Item::Create => c.create_missing,
-        Item::Number => c.tray_number,
+        Item::Create => config::get().create_missing,
         Item::Autostart => STATE.with_borrow(|state| state.as_ref().is_some_and(|state| state.autostart)),
         _ => false,
     }
@@ -433,10 +430,9 @@ fn is_on(item: Item) -> bool {
 fn chosen(item: Item) -> u32 {
     let c = config::get();
     match item {
-        Item::Page => STATE.with_borrow(|state| state.as_ref().map_or(0, |state| state.page as u32)),
+        Item::Show if !c.overlay => 0,
+        Item::Show => 1 + c.overlay_at_cursor as u32,
         Item::Size => c.overlay_size,
-        Item::Time => c.overlay_ms,
-        Item::Place => c.overlay_at_cursor as u32,
         Item::Theme => c.theme as u32,
         _ => 0,
     }
@@ -446,25 +442,20 @@ fn apply(config: Config) {
     let old = config::get();
     config::set(config);
     hotkeys::apply();
-    if old.tray_number != config.tray_number {
-        tray::refresh_icon();
-    }
     refresh();
-    let overlay_changed = (old.overlay, old.overlay_name, old.overlay_size, old.overlay_ms, old.overlay_at_cursor)
-        != (config.overlay, config.overlay_name, config.overlay_size, config.overlay_ms, config.overlay_at_cursor);
-    if overlay_changed {
+    let look = |c: Config| (c.overlay, c.overlay_size, c.overlay_at_cursor);
+    if look(old) != look(config) {
         // сразу показать, как это выглядит
         overlay::show(desktops::known_current().unwrap_or(0));
     }
 }
 
 fn toggle(item: Item) {
-    let mut c = config::get();
     match item {
-        Item::Overlay => c.overlay ^= true,
-        Item::Name => c.overlay_name ^= true,
-        Item::Create => c.create_missing ^= true,
-        Item::Number => c.tray_number ^= true,
+        Item::Create => {
+            let c = config::get();
+            apply(Config { create_missing: !c.create_missing, ..c });
+        }
         Item::Autostart => {
             install::set_autostart(!is_on(Item::Autostart));
             let enabled = autostart::is_enabled();
@@ -476,10 +467,7 @@ fn toggle(item: Item) {
         }
         _ => {}
     }
-    if c != config::get() {
-        apply(c);
-    }
-    set_message("");
+    set_note(None);
     repaint();
 }
 
@@ -489,34 +477,37 @@ fn choose(item: Item, index: usize) {
     if value == chosen(item) {
         return;
     }
-    set_message("");
-    if item == Item::Page {
-        STATE.with_borrow_mut(|state| {
-            if let Some(state) = state {
-                state.page = value as usize;
-            }
-        });
-        build_controls();
-        return;
-    }
     let mut c = config::get();
     match item {
+        Item::Show => {
+            c.overlay = value > 0;
+            c.overlay_at_cursor = value == 2;
+        }
         Item::Size => c.overlay_size = value,
-        Item::Time => c.overlay_ms = value,
-        Item::Place => c.overlay_at_cursor = value == 1,
         Item::Theme => {
             c.theme = [ThemeChoice::System, ThemeChoice::Dark, ThemeChoice::Light][value as usize]
         }
         _ => {}
     }
+    set_note(None);
     apply(c);
     repaint();
 }
 
-fn reset() {
-    apply(DEFAULT);
-    set_message("Настройки сброшены.");
-    repaint();
+fn press(item: Item) {
+    if item == Item::Reset {
+        apply(DEFAULT);
+        set_note(Some(Note { item, text: "Готово", error: false }));
+        repaint();
+        return;
+    }
+    set_note(None);
+    STATE.with_borrow_mut(|state| {
+        if let Some(state) = state {
+            state.page = 1 - state.page;
+        }
+    });
+    build_controls();
 }
 
 // ---- Ввод сочетания ----
@@ -525,18 +516,15 @@ fn start_capture(item: Item) {
     // иначе нажатое сочетание сработает, а не попадёт в поле
     hotkeys::clear();
     CAPTURING.set(Some(item));
-    set_message(if is_digits(item) {
-        "Нажмите нужные клавиши вместе с любой цифрой. Esc — отмена."
-    } else {
-        "Нажмите сочетание. Esc — отмена, Delete — убрать."
-    });
+    let text = if is_digits(item) { "Например, Ctrl + 1. Esc — отмена" } else { "Esc — отмена, Delete — убрать" };
+    set_note(Some(Note { item, text, error: false }));
     repaint();
 }
 
 fn end_capture() {
     if CAPTURING.take().is_some() {
         hotkeys::apply();
-        set_message("");
+        set_note(None);
         repaint();
     }
 }
@@ -546,9 +534,9 @@ fn save_hotkey(item: Item, pressed: Hotkey) {
     match with_hotkey(config::get(), item, pressed) {
         Ok(config) => {
             config::set(config);
-            set_message("");
+            set_note(None);
         }
-        Err(text) => set_message(text),
+        Err(text) => set_note(Some(Note { item, text, error: true })),
     }
     hotkeys::apply();
     repaint();
@@ -579,7 +567,7 @@ fn activate(item: Item) {
     match kind(item) {
         Kind::Toggle => toggle(item),
         Kind::Keys => start_capture(item),
-        Kind::Button => reset(),
+        Kind::Button => press(item),
         Kind::Choice(_) => {}
     }
 }
@@ -608,32 +596,30 @@ fn step_choice(item: Item, forward: bool) {
     }
 }
 
-/// Части сочетания — каждая рисуется отдельной клавишей
-fn key_caps(item: Item) -> Vec<String> {
+/// Надпись на кнопке с сочетанием
+fn keys_text(item: Item) -> String {
     if CAPTURING.get() == Some(item) {
-        let mods = pressed_mods();
-        return split_caps(&(hotkeys::describe_mods(mods) + "…"));
+        return match pressed_mods() {
+            0 => "Нажмите клавиши".to_string(),
+            mods => hotkeys::describe_mods(mods) + "…",
+        };
     }
     let hotkey = hotkey(&config::get(), item);
     if is_digits(item) {
-        split_caps(&(hotkeys::describe_mods(hotkey.mods) + "1–9"))
+        hotkeys::describe_mods(hotkey.mods) + "1–9"
     } else if hotkey.key != 0 {
-        split_caps(&hotkeys::describe(hotkey))
+        hotkeys::describe(hotkey)
     } else {
-        Vec::new()
+        "Задать".to_string()
     }
 }
 
-fn split_caps(text: &str) -> Vec<String> {
-    text.split(" + ").map(str::to_string).collect()
-}
-
-fn title_of(item: Item) -> &'static str {
-    let row = PAGES.iter().flat_map(|page| page.iter()).find(|row| row.item == item);
-    match item {
-        Item::Page => "Раздел",
-        Item::Reset => "Сбросить настройки",
-        _ => row.map_or("", |row| row.title),
+fn button_text(state: &State, item: Item) -> &'static str {
+    match (item, state.note) {
+        (Item::Reset, Some(note)) if note.item == Item::Reset => note.text,
+        (Item::Reset, _) => "Сбросить всё",
+        _ if state.page == 0 => "Ещё настройки",
+        _ => "Назад",
     }
 }
 
@@ -643,13 +629,13 @@ fn spoken_name(item: Item) -> String {
         Kind::Choice(options) => {
             options.iter().find(|(_, v)| *v == chosen(item)).map_or("", |(name, _)| name).to_string()
         }
-        Kind::Keys => match key_caps(item) {
-            caps if caps.is_empty() => "не задано".to_string(),
-            caps => caps.join(" + "),
-        },
-        Kind::Button => return title_of(item).to_string(),
+        Kind::Keys => keys_text(item),
+        Kind::Button => {
+            return STATE.with_borrow(|state| state.as_ref().map_or("", |state| button_text(state, item))).to_string()
+        }
     };
-    format!("{}: {value}", title_of(item))
+    let row = PAGES.iter().flat_map(|page| page.iter()).find(|row| row.item == item);
+    format!("{}: {value}", row.map_or("", |row| row.title))
 }
 
 // ---- Рисование ----
@@ -661,73 +647,55 @@ fn draw_window(canvas: &mut Canvas, state: &State) {
     let (t, s) = (state.theme, state.scale);
     let place = |x: f32, y: f32, w: f32, h: f32| rect(x * s, y * s, w * s, h * s);
     canvas.fill(t.background);
-    let rows = PAGES[state.page];
-    let card = place(MARGIN, CARD_TOP, WIDTH - 2.0 * MARGIN, ROW * rows.len() as f32);
-    canvas.round_rect(card, 8.0 * s, t.card);
-    canvas.round_frame(card, 8.0 * s, s.max(1.0), t.border);
-    for (index, row) in rows.iter().enumerate() {
-        let y = row_top(index);
+    let height = row_height(state.page);
+    for (index, row) in PAGES[state.page].iter().enumerate() {
+        let y = TOP + height * index as f32;
         if index > 0 {
-            let line = rect(card.x, (y * s).round(), card.w, s.round().max(1.0));
+            let line = rect(MARGIN * s, (y * s).round(), (WIDTH - 2.0 * MARGIN) * s, s.round().max(1.0));
             canvas.round_rect(line, 0.0, t.border);
         }
-        let (x, w) = (MARGIN + PADDING, WIDTH - 2.0 * (MARGIN + PADDING) - control_size(row.item).0);
-        if row.hint.is_empty() {
-            canvas.text(row.title, place(x, y, w, ROW), &state.fonts.title, t.text, LEFT);
+        let w = WIDTH - 2.0 * MARGIN - control_size(row.item).0;
+        let (hint, color) = match state.note {
+            Some(note) if note.item == row.item => (note.text, if note.error { t.error } else { t.accent }),
+            _ => (row.hint, t.dim),
+        };
+        if hint.is_empty() {
+            canvas.text(row.title, place(MARGIN, y, w, height), &state.fonts.text, t.text, LEFT);
         } else {
-            canvas.text(row.title, place(x, y + 7.0, w, 22.0), &state.fonts.title, t.text, LEFT);
-            canvas.text(row.hint, place(x, y + 28.0, w, 19.0), &state.fonts.hint, t.dim, LEFT);
+            let middle = y + height / 2.0;
+            canvas.text(row.title, place(MARGIN, middle - 22.0, w, 24.0), &state.fonts.text, t.text, LEFT);
+            canvas.text(hint, place(MARGIN, middle + 1.0, w, 19.0), &state.fonts.hint, color, LEFT);
         }
     }
-    let move_keys = hotkeys::describe_mods(config::get().move_mods);
-    let recall = format!("{move_keys}номер текущего стола — вернуть последнее перенесённое окно.");
-    let version = format!("Версия {VERSION}");
-    let capturing = CAPTURING.get().is_some();
-    let (text, color) = match state.message {
-        "" if state.page == 0 => (recall.as_str(), t.dim),
-        "" if state.page == 2 => (version.as_str(), t.dim),
-        "" => ("", t.dim),
-        message if capturing || message == "Настройки сброшены." => (message, t.accent),
-        message => (message, t.error),
-    };
-    let right = if state.page == 2 { control_size(Item::Reset).0 + 12.0 } else { 0.0 };
-    let footer = place(MARGIN + 2.0, HEIGHT - FOOTER, WIDTH - 2.0 * MARGIN - right, FOOTER);
-    canvas.text(text, footer, &state.fonts.hint, color, LEFT);
 }
 
 fn draw_control(canvas: &mut Canvas, state: &State, item: Item, hover: bool, focused: bool) {
     let (t, s) = (state.theme, state.scale);
-    let on_card = !matches!(item, Item::Page | Item::Reset);
-    canvas.fill(if on_card { t.card } else { t.background });
+    canvas.fill(t.background);
     let full = rect(0.0, 0.0, canvas.w as f32, canvas.h as f32);
-    let body = full.inset(2.0 * s);
+    let body = full.inset(RING * s);
     let light_up = |color| if hover { mix(color, t.text, 0.08) } else { color };
-    let radius = 6.0 * s;
-    let line = s.max(1.0);
+    let mut radius = 6.0 * s;
     match kind(item) {
         Kind::Toggle => {
-            let (w, h) = (42.0 * s, 22.0 * s);
-            let pill = rect((full.w - w) / 2.0, (full.h - h) / 2.0, w, h);
-            let knob_size = if hover { 15.0 * s } else { 13.0 * s };
-            let knob = |center: f32| {
-                rect(center - knob_size / 2.0, (full.h - knob_size) / 2.0, knob_size, knob_size)
-            };
+            radius = body.h / 2.0;
+            let size = body.h - 9.0 * s;
+            let knob = |center: f32| rect(center - size / 2.0, body.y + (body.h - size) / 2.0, size, size);
             if is_toggle_on(state, item) {
-                canvas.round_rect(pill, h / 2.0, light_up(t.accent));
-                canvas.round_rect(knob(pill.x + w - h / 2.0), knob_size, t.on_accent);
+                canvas.round_rect(body, radius, light_up(t.accent));
+                canvas.round_rect(knob(body.x + body.w - radius), size, t.on_accent);
             } else {
-                canvas.round_rect(pill, h / 2.0, light_up(t.control));
-                canvas.round_frame(pill, h / 2.0, 1.5 * s, t.dim);
-                canvas.round_rect(knob(pill.x + h / 2.0), knob_size, t.dim);
+                canvas.round_rect(body, radius, light_up(t.control));
+                canvas.round_frame(body, radius, 1.5 * s, t.dim);
+                canvas.round_rect(knob(body.x + radius), size, t.dim);
             }
         }
         Kind::Choice(options) => {
             canvas.round_rect(body, radius, t.control);
             let width = body.w / options.len() as f32;
-            let selected = if item == Item::Page { state.page as u32 } else { chosen(item) };
             for (index, (name, value)) in options.iter().enumerate() {
                 let cell = rect(body.x + width * index as f32, body.y, width, body.h);
-                let active = *value == selected;
+                let active = *value == chosen(item);
                 if active {
                     canvas.round_rect(cell, radius, light_up(t.accent));
                 }
@@ -736,41 +704,25 @@ fn draw_control(canvas: &mut Canvas, state: &State, item: Item, hover: bool, foc
             }
         }
         Kind::Keys => {
-            let capturing = CAPTURING.get() == Some(item);
             canvas.round_rect(body, radius, light_up(t.control));
-            if capturing {
+            if CAPTURING.get() == Some(item) {
                 canvas.round_frame(body, radius, 2.0 * s, t.accent);
             }
-            let caps = key_caps(item);
-            if caps.is_empty() {
-                canvas.text("Не задано", body, &state.fonts.hint, t.dim, CENTER);
-            }
-            let space = 6.0 * s;
-            let widths: Vec<f32> =
-                caps.iter().map(|cap| canvas.text_width(cap, &state.fonts.strong) + 16.0 * s).collect();
-            let cross = if can_clear(item) { full.h - 4.0 * s } else { 0.0 };
-            let total = widths.iter().sum::<f32>() + space * (caps.len().max(1) - 1) as f32;
-            let mut x = (full.w - cross - total) / 2.0;
-            for (cap, width) in caps.iter().zip(widths) {
-                let key = rect(x, body.y + 5.0 * s, width, body.h - 10.0 * s);
-                canvas.round_rect(key, 4.0 * s, t.card);
-                canvas.round_frame(key, 4.0 * s, line, t.border);
-                canvas.text(cap, key, &state.fonts.strong, t.text, CENTER);
-                x += width + space;
-            }
-            if cross > 0.0 {
+            let empty = CAPTURING.get() != Some(item) && !is_digits(item) && !can_clear(item);
+            let font = if empty { &state.fonts.text } else { &state.fonts.strong };
+            canvas.text(&keys_text(item), body, font, t.text, CENTER);
+            if can_clear(item) {
                 let area = rect(full.w - full.h, 0.0, full.h, full.h);
                 canvas.text("✕", area, &state.fonts.hint, t.dim, CENTER);
             }
         }
         Kind::Button => {
             canvas.round_rect(body, radius, light_up(t.control));
-            canvas.round_frame(body, radius, line, t.border);
-            canvas.text(title_of(item), body, &state.fonts.title, t.text, CENTER);
+            canvas.text(button_text(state, item), body, &state.fonts.strong, t.text, CENTER);
         }
     }
-    if focused && CAPTURING.get() != Some(item) {
-        canvas.round_frame(full, radius + 2.0 * s, 1.5 * s, t.text);
+    if focused && KEYBOARD.get() && CAPTURING.get() != Some(item) {
+        canvas.round_frame(full, radius + RING * s, 1.5 * s, t.text);
     }
 }
 
@@ -855,6 +807,7 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             return LRESULT(code as isize);
         }
         WM_LBUTTONDOWN => {
+            KEYBOARD.set(false);
             let _ = SetFocus(hwnd);
             click(hwnd, item, (lp.0 & 0xFFFF) as i16 as i32);
         }
@@ -927,12 +880,7 @@ mod tests {
 
     #[test]
     fn every_item_has_one_control() {
-        for page in PAGES {
-            for row in page {
-                assert!(ITEMS.contains(&row.item));
-                assert!(!row.title.is_empty());
-            }
-            assert!(page.len() <= 7);
-        }
+        let rows: Vec<Item> = PAGES.iter().flat_map(|page| page.iter()).map(|row| row.item).collect();
+        assert_eq!([rows, vec![Item::More, Item::Reset]].concat(), ITEMS);
     }
 }
