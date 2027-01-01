@@ -1,84 +1,109 @@
 # Virtual Desktop Switcher
 
-Fast Windows virtual desktop switching with hotkeys, a clean on-screen overlay, and window moving. One portable `.exe` — download, run, done.
+Switch Windows virtual desktops with `Alt+1…9` and move windows between them. One 0.5 MB `.exe`, no runtime, no background polling.
 
-![AutoHotkey v2](https://img.shields.io/badge/AutoHotkey-v2-green) ![Windows 10/11](https://img.shields.io/badge/Windows-10%2F11-blue) ![License MIT](https://img.shields.io/badge/License-MIT-lightgrey)
+![Windows 11](https://img.shields.io/badge/Windows-11%2024H2%2B-0067C0) ![Rust](https://img.shields.io/badge/Rust-native-orange) ![License](https://img.shields.io/badge/license-free%20for%20noncommercial%20use-2ea44f)
 
-## Features
+[По-русски](#по-русски)
 
-- **`Alt+1…9`** — switch to desktop 1–9 instantly (no animation lag)
-- **`Ctrl+Alt+1…9`** — move the active window to desktop N (stay where you are)
-- **`Ctrl+Alt+<current desktop>`** — recall the window you last moved away, back to the current desktop
-- **`Shift+Alt+1…9`** — move the active window to desktop N **and follow it**
-- Centered overlay showing the desktop number and position dots, with smooth fade-out, on the monitor you're working on
-- Remembers the last active window on each desktop and restores focus to it
-- Tray menu: settings, pause hotkeys, autostart toggle, uninstall
-- **Rebind hotkeys from the settings window** — press the combo you want, it applies to all 9 digits
-- Installs itself to `%LocalAppData%\VirtualDesktopSwitcher` on first run and adds itself to autostart; full uninstall from the tray menu
+![Settings window, dark and light](docs/settings.png)
+
+## Hotkeys
+
+| Keys | Action |
+| --- | --- |
+| `Alt+1…9` | Go to desktop 1–9, without the slide animation |
+| `Ctrl+Alt+1…9` | Send the active window to desktop N and stay where you are |
+| `Ctrl+Alt+<current desktop>` | Bring back the window you sent away last |
+| `Shift+Alt+1…9` | Take the active window to desktop N and go with it |
+
+Four more actions have no keys until you set them: previous desktop, desktop to the left, desktop to the right, and keep the window on all desktops. Any combination can be changed in the settings.
+
+## What else it does
+
+- Shows the desktop number on screen for a moment, with the desktop name if you gave it one. Size, duration and position (center or next to the cursor) are adjustable.
+- Shows the current desktop number on the tray icon.
+- Returns focus to the window you used last on each desktop.
+- Creates missing desktops on demand: with this option on, `Alt+7` works even if you have only three.
+- Follows the dark or light theme and the accent color of Windows.
+- Starts right at sign-in through Task Scheduler. On the author's PC the Startup folder took 45 seconds to get to it.
+- If another program already holds a hotkey, the switcher still gets it.
+
+![Overlay](docs/overlay.png)
 
 ## Install
 
 1. Download `VirtualDesktopSwitcher.exe` from [Releases](../../releases).
-2. Run it. That's it — it installs itself and starts.
+2. Run it. It copies itself to `%LocalAppData%\VirtualDesktopSwitcher` and starts. Administrator rights are not needed.
 
-No AutoHotkey installation required — everything is bundled.
+Click the tray icon to open the settings, right-click it for the menu. To update, run the newer `.exe`: your settings stay.
 
-> **Windows SmartScreen note:** the `.exe` is not code-signed (signing costs money), so on first run Windows may show *"Windows protected your PC"*. Click **More info → Run anyway**. This is expected for unsigned open-source tools — you can read all the source here and build it yourself if you prefer.
+The interface is in Russian for now.
 
-## Uninstall
+Windows may warn about an unknown publisher, because the file is not signed. Choose **More info → Run anyway**, or build it yourself.
 
-Tray icon → **Удалить программу** (Uninstall), or Start Menu → Virtual Desktop Switcher → Удалить.
+To remove the program, right-click the tray icon and choose **Удалить программу** (Uninstall).
 
-## Build from source
+## Requirements
 
-Requirements: [AutoHotkey v2](https://www.autohotkey.com/) installed, PowerShell.
+Windows 11 24H2 (build 26100) or newer. Windows has no public API for switching desktops, so a future Windows update may break it until the [winvd](https://github.com/Ciantic/VirtualDesktopAccessor) library catches up.
+
+## Build
+
+You need [Rust](https://rustup.rs) with the MSVC toolchain.
 
 ```powershell
-# Compile dist\VirtualDesktopSwitcher.exe
-.\build.ps1
-
-# Also download the latest VirtualDesktopAccessor.dll before compiling
-.\build.ps1 -UpdateDll
+.\build.ps1      # dist\VirtualDesktopSwitcher.exe
+cargo test
+cargo run        # debug copy: runs in place, does not touch the installed one
 ```
-
-Or just run `VirtualDesktop.ahk` directly with AutoHotkey v2 (keep `VirtualDesktopAccessor.dll` next to it).
-
-## Credits
-
-- [VirtualDesktopAccessor](https://github.com/Ciantic/VirtualDesktopAccessor) by Jari Pennanen (MIT License) — the DLL that exposes Windows' undocumented virtual desktop API. Bundled inside the exe.
-- Built with [AutoHotkey v2](https://www.autohotkey.com/).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Free for any noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE): use it, change it, share it. For commercial use, [open an issue](../../issues) to agree on terms. Version 0.1.1 and older remain under the MIT License.
+
+Desktop switching is built on [winvd](https://github.com/Ciantic/VirtualDesktopAccessor) by Jari Pennanen. See [third-party licenses](THIRD-PARTY-LICENSES.md).
 
 ---
 
-# Virtual Desktop Switcher (по-русски)
+# По-русски
 
-Быстрое переключение виртуальных рабочих столов Windows по горячим клавишам, с оверлеем и переносом окон. Один портативный `.exe` — скачал, запустил, готово.
+Переключение виртуальных рабочих столов Windows по `Alt+1…9` и перенос окон между ними. Один `.exe` на 0,5 МБ, ничего дополнительно ставить не нужно.
 
-## Возможности
+## Клавиши
 
-- **`Alt+1…9`** — мгновенно переключиться на стол 1–9
-- **`Ctrl+Alt+1…9`** — перенести активное окно на стол N (сам остаёшься на месте)
-- **`Ctrl+Alt+<номер текущего стола>`** — вернуть последнее перенесённое окно обратно на текущий стол
-- **`Shift+Alt+1…9`** — перенести активное окно на стол N **и перейти вместе с ним**
-- Оверлей с номером стола и точками-индикаторами, с плавным затуханием, на том мониторе, где ты работаешь
-- Запоминает последнее активное окно на каждом столе и возвращает ему фокус
-- Меню в трее: настройки, пауза хоткеев, автозапуск, удаление
-- **Переназначение клавиш прямо из окна настроек** — нажми нужное сочетание, оно применится ко всем 9 цифрам
-- При первом запуске устанавливается в `%LocalAppData%\VirtualDesktopSwitcher` и добавляется в автозагрузку; полное удаление — из меню в трее
+| Клавиши | Что делают |
+| --- | --- |
+| `Alt+1…9` | Перейти на стол 1–9, без анимации |
+| `Ctrl+Alt+1…9` | Отправить активное окно на стол N, самому остаться |
+| `Ctrl+Alt+<текущий стол>` | Вернуть окно, отправленное последним |
+| `Shift+Alt+1…9` | Забрать окно на стол N и перейти вместе с ним |
+
+Ещё четыре действия можно назначить в настройках: предыдущий стол, стол слева, стол справа, окно на всех столах. Изначально они клавиш не занимают. Любое сочетание можно поменять.
+
+## Что ещё умеет
+
+- Ненадолго показывает номер стола на экране и его название, если оно задано. Размер, время и место (в центре или у курсора) настраиваются.
+- Показывает номер текущего стола на значке в трее.
+- Возвращает фокус окну, с которым вы работали на этом столе.
+- По желанию создаёт недостающие столы: `Alt+7` сработает, даже если столов всего три.
+- Берёт тёмную или светлую тему и цвет из Windows.
+- Запускается сразу при входе в Windows через Планировщик заданий. Из папки автозагрузки на ПК автора программа стартовала только через 45 секунд.
+- Если сочетание уже занято другой программой, переключатель всё равно его получит.
 
 ## Установка
 
-1. Скачай `VirtualDesktopSwitcher.exe` из [Releases](../../releases).
-2. Запусти. Всё — программа установится и запустится сама.
+1. Скачайте `VirtualDesktopSwitcher.exe` со страницы [Releases](../../releases).
+2. Запустите. Программа скопирует себя в `%LocalAppData%\VirtualDesktopSwitcher` и начнёт работать. Права администратора не нужны.
 
-Устанавливать AutoHotkey не нужно — всё внутри.
+Щелчок по значку в трее открывает настройки, правая кнопка — меню. Чтобы обновиться, запустите новый `.exe`: настройки сохранятся.
 
-> **Про SmartScreen:** `.exe` не подписан цифровой подписью (это платно), поэтому при первом запуске Windows может показать *«Система Windows защитила ваш компьютер»*. Нажми **Подробнее → Выполнить в любом случае**. Для неподписанных open-source утилит это нормально — весь исходный код открыт, можешь собрать сам.
+Windows может предупредить о неизвестном издателе: файл не подписан. Выберите **Подробнее → Выполнить в любом случае** или соберите программу сами.
 
-## Удаление
+Удаление: правая кнопка на значке → **Удалить программу**.
 
-Иконка в трее → **Удалить программу**, или Пуск → Virtual Desktop Switcher → Удалить.
+Нужна Windows 11 24H2 (сборка 26100) или новее.
+
+## Лицензия
+
+Бесплатно для любого некоммерческого использования: [PolyForm Noncommercial 1.0.0](LICENSE). Можно пользоваться, менять и делиться. Для коммерческого использования [напишите в Issues](../../issues). Версия 0.1.1 и более ранние остаются под MIT.

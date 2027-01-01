@@ -5,6 +5,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 While the version is `0.x`, the project is in early development and anything may change.
 
+## [0.2.0-beta] - 2027-01-02
+
+Rewritten in Rust as a single native program. Hotkeys and `settings.ini` from
+0.1.x keep working.
+
+### Added
+- New settings window with dark and light themes. Changes apply at once, and a
+  hotkey is set by pressing it.
+- Optional hotkeys: previous desktop, desktop to the left or right, window on
+  all desktops.
+- Current desktop number on the tray icon, list of desktops in the tray menu.
+- Overlay options: size, duration, position (center or next to the cursor),
+  desktop name. The overlay also appears when something else switches the desktop.
+- Option to create missing desktops.
+- Running the program a second time opens the settings of the running copy.
+
+### Changed
+- AutoHotkey and VirtualDesktopAccessor.dll are gone: one `.exe` of about
+  0.5 MB instead of 1.6 MB plus a DLL.
+- Autostart moved from the Startup folder to Task Scheduler, so the program
+  starts right at sign-in instead of up to a minute later.
+- Hotkeys respond even when the CPU is fully loaded.
+- Holding a "move window" hotkey moves one window instead of one after another.
+- Running a newer `.exe` closes the installed copy and updates it.
+- License changed from MIT to PolyForm Noncommercial 1.0.0.
+
+### Fixed
+- Recall (`Ctrl+Alt+<current desktop>`) works: the old version could not see
+  windows on other desktops and silently did nothing.
+- Saving the settings no longer swaps the "move" and "move and follow" combos.
+- The overlay is centered at any display scale and lets clicks through.
+
 ## [0.1.1-beta] - 2026-07-05
 
 First public beta release. (0.1.0-beta was pulled before use — it crashed with
@@ -40,4 +72,5 @@ First public beta release. (0.1.0-beta was pulled before use — it crashed with
   desktop) no longer crashes with "Target window not found" — the move is
   simply skipped.
 
+[0.2.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.2.0-beta
 [0.1.1-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.1.1-beta

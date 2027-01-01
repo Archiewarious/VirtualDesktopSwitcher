@@ -10,3 +10,6 @@ settings.ini
 
 # Archives
 *.zip
+
+# Rust
+/target/

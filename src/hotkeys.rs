@@ -1,0 +1,266 @@
+//! Регистрация горячих клавиш.
+//!
+//! Обычный путь — RegisterHotKey. Если сочетание уже занято другой программой,
+//! оно перехватывается клавиатурным хуком (так же делал AutoHotkey).
+use crate::config::{self, Config, Hotkey};
+use crate::win::{instance, main_window};
+use crate::{tray, WM_HOOK_HOTKEY};
+use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
+use std::sync::{mpsc, RwLock};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::NIIF_ERROR;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub const ALT: u32 = MOD_ALT.0;
+pub const CTRL: u32 = MOD_CONTROL.0;
+pub const SHIFT: u32 = MOD_SHIFT.0;
+pub const WIN: u32 = MOD_WIN.0;
+
+/// Номера столов — с нуля
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Switch(u32),
+    Move(u32),
+    Follow(u32),
+    Previous,
+    Left,
+    Right,
+    Pin,
+}
+
+fn bindings(c: &Config) -> Vec<(Hotkey, Action)> {
+    let mut list = Vec::with_capacity(31);
+    for n in 0..9 {
+        let key = '1' as u32 + n;
+        list.push((Hotkey { mods: c.switch_mods, key }, Action::Switch(n)));
+        list.push((Hotkey { mods: c.move_mods, key }, Action::Move(n)));
+        list.push((Hotkey { mods: c.follow_mods, key }, Action::Follow(n)));
+    }
+    let single =
+        [(c.previous, Action::Previous), (c.left, Action::Left), (c.right, Action::Right), (c.pin, Action::Pin)];
+    list.extend(single.into_iter().filter(|(hotkey, _)| hotkey.key != 0));
+    list
+}
+
+/// Сочетания, которые сработали бы на два действия сразу
+pub fn has_conflict(c: &Config) -> bool {
+    let list = bindings(c);
+    list.iter().enumerate().any(|(i, (hotkey, _))| list[..i].iter().any(|(other, _)| other == hotkey))
+}
+
+thread_local! {
+    /// id хоткея = номер в этом списке
+    static ACTIVE: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+    static PAUSED: Cell<bool> = const { Cell::new(false) };
+    /// поток клавиатурного хука, если он запущен
+    static HOOK_THREAD: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Сочетания для хука и их id
+static HOOKED: RwLock<Vec<(Hotkey, usize)>> = RwLock::new(Vec::new());
+/// Проглоченные нажатия: их отпускание тоже не должно дойти до окон
+static SWALLOWED: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+static HOOK_TARGET: AtomicIsize = AtomicIsize::new(0);
+
+pub fn is_paused() -> bool {
+    PAUSED.get()
+}
+
+pub fn toggle_pause() {
+    PAUSED.set(!PAUSED.get());
+    apply();
+}
+
+pub fn action(id: usize) -> Option<Action> {
+    ACTIVE.with_borrow(|list| list.get(id).copied())
+}
+
+/// Зарегистрировать хоткеи заново по текущим настройкам
+pub fn apply() {
+    clear();
+    if is_paused() {
+        return;
+    }
+    let list = bindings(&config::get());
+    let mut taken = Vec::new();
+    for (id, (hotkey, action)) in list.iter().enumerate() {
+        // удержание клавиши повторяет только шаг влево/вправо
+        let repeat = matches!(action, Action::Left | Action::Right);
+        let mods = HOT_KEY_MODIFIERS(hotkey.mods) | if repeat { HOT_KEY_MODIFIERS(0) } else { MOD_NOREPEAT };
+        if unsafe { RegisterHotKey(main_window(), id as i32, mods, hotkey.key) }.is_err() {
+            taken.push((*hotkey, id));
+        }
+    }
+    ACTIVE.set(list.into_iter().map(|(_, action)| action).collect());
+    if !taken.is_empty() {
+        let names: Vec<String> = taken.iter().map(|(hotkey, _)| describe(*hotkey)).collect();
+        *HOOKED.write().unwrap() = taken;
+        if !start_hook() {
+            tray::notify(&format!("Не удалось назначить:\n{}", names.join("\n")), NIIF_ERROR);
+        }
+    }
+}
+
+pub fn clear() {
+    for id in 0..ACTIVE.take().len() {
+        let _ = unsafe { UnregisterHotKey(main_window(), id as i32) };
+    }
+    HOOKED.write().unwrap().clear();
+    if let Some(thread) = HOOK_THREAD.take() {
+        let _ = unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Хук живёт в своём потоке, чтобы работа главного окна не задерживала ввод
+fn start_hook() -> bool {
+    HOOK_TARGET.store(main_window().0 as isize, Relaxed);
+    let (ready, started) = mpsc::channel();
+    std::thread::spawn(move || unsafe {
+        let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), instance(), 0) else {
+            let _ = ready.send(None);
+            return;
+        };
+        let mut msg = MSG::default();
+        // создаёт очередь сообщений до того, как главный поток узнает id
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+        let _ = ready.send(Some(GetCurrentThreadId()));
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
+        let _ = UnhookWindowsHookEx(hook);
+    });
+    let thread = started.recv().ok().flatten();
+    HOOK_THREAD.set(thread);
+    thread.is_some()
+}
+
+/// Зажатые сейчас модификаторы
+pub fn held_mods() -> u32 {
+    let held = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(key.0 as i32) } < 0;
+    let mut mods = 0;
+    for (on, bit) in [
+        (held(VK_MENU), ALT),
+        (held(VK_CONTROL), CTRL),
+        (held(VK_SHIFT), SHIFT),
+        (held(VK_LWIN) || held(VK_RWIN), WIN),
+    ] {
+        if on {
+            mods |= bit;
+        }
+    }
+    mods
+}
+
+/// Нажатие «пустой» клавиши: без него отпускание Alt/Win откроет меню окна или «Пуск»,
+/// ведь Windows не увидела клавишу, которую проглотил хук
+fn send_mask_key() {
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0xE8), dwFlags: flags, ..Default::default() },
+        },
+    };
+    let keys = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+}
+
+unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let event = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+        let swallowed = &SWALLOWED[event.vkCode as usize & 0xFF];
+        if event.flags.contains(LLKHF_UP) {
+            if swallowed.swap(false, Relaxed) {
+                return LRESULT(1);
+            }
+        } else if swallowed.load(Relaxed) {
+            return LRESULT(1); // автоповтор удерживаемой клавиши
+        } else if let Some(id) = hooked_id(event.vkCode) {
+            swallowed.store(true, Relaxed);
+            send_mask_key();
+            let target = HWND(HOOK_TARGET.load(Relaxed) as *mut c_void);
+            let _ = PostMessageW(target, WM_HOOK_HOTKEY, WPARAM(id), LPARAM(0));
+            return LRESULT(1);
+        }
+    }
+    CallNextHookEx(None, code, wp, lp)
+}
+
+fn hooked_id(key: u32) -> Option<usize> {
+    let hooked = HOOKED.read().ok()?;
+    if !hooked.iter().any(|(hotkey, _)| hotkey.key == key) {
+        return None;
+    }
+    let pressed = Hotkey { mods: held_mods(), key };
+    hooked.iter().find(|(hotkey, _)| *hotkey == pressed).map(|(_, id)| *id)
+}
+
+// ---- Названия для человека ----
+
+pub fn describe_mods(mods: u32) -> String {
+    let names = [(WIN, "Win"), (CTRL, "Ctrl"), (SHIFT, "Shift"), (ALT, "Alt")];
+    names.iter().filter(|(bit, _)| mods & bit != 0).map(|(_, name)| format!("{name} + ")).collect()
+}
+
+pub fn describe(hotkey: Hotkey) -> String {
+    describe_mods(hotkey.mods) + &key_name(hotkey.key)
+}
+
+fn key_name(key: u32) -> String {
+    match VIRTUAL_KEY(key as u16) {
+        VK_LEFT => "←".into(),
+        VK_RIGHT => "→".into(),
+        VK_UP => "↑".into(),
+        VK_DOWN => "↓".into(),
+        VK_SPACE => "Пробел".into(),
+        VK_PRIOR => "Page Up".into(),
+        VK_NEXT => "Page Down".into(),
+        VK_HOME => "Home".into(),
+        VK_END => "End".into(),
+        VK_INSERT => "Insert".into(),
+        VK_DELETE => "Delete".into(),
+        VK_PAUSE => "Pause".into(),
+        _ => unsafe {
+            let scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC_EX);
+            let extended = if scan & 0xFF00 != 0 { 1 << 24 } else { 0 };
+            let mut name = [0u16; 64];
+            match GetKeyNameTextW(((scan & 0xFF) << 16 | extended) as i32, &mut name) {
+                0 => format!("клавиша {key}"),
+                len => String::from_utf16_lossy(&name[..len as usize]),
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DEFAULT;
+
+    #[test]
+    fn default_bindings() {
+        let list = bindings(&DEFAULT);
+        assert_eq!(list.len(), 27);
+        assert!(list.contains(&(Hotkey { mods: ALT, key: '1' as u32 }, Action::Switch(0))));
+        assert!(list.contains(&(Hotkey { mods: CTRL | ALT, key: '9' as u32 }, Action::Move(8))));
+        assert!(list.contains(&(Hotkey { mods: SHIFT | ALT, key: '5' as u32 }, Action::Follow(4))));
+        assert!(!has_conflict(&DEFAULT));
+    }
+
+    #[test]
+    fn finds_conflicts() {
+        let same_mods = Config { move_mods: ALT, ..DEFAULT };
+        assert!(has_conflict(&same_mods));
+        let digit_taken = Config { pin: Hotkey { mods: ALT, key: '3' as u32 }, ..DEFAULT };
+        assert!(has_conflict(&digit_taken));
+        let arrows = Hotkey { mods: CTRL | ALT, key: VK_LEFT.0 as u32 };
+        assert!(!has_conflict(&Config { left: arrows, ..DEFAULT }));
+        assert!(has_conflict(&Config { left: arrows, right: arrows, ..DEFAULT }));
+    }
+
+    #[test]
+    fn describes_hotkeys() {
+        assert_eq!(describe(Hotkey { mods: CTRL | ALT, key: VK_LEFT.0 as u32 }), "Ctrl + Alt + ←");
+    }
+}
