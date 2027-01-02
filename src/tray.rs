@@ -135,8 +135,14 @@ const CMD_UNINSTALL: usize = 3;
 const CMD_EXIT: usize = 4;
 /// CMD_ACTION + номер в ACTIONS
 const CMD_ACTION: usize = 50;
-const ACTIONS: [Action; 5] =
-    [Action::Create, Action::Rename, Action::ShiftLeft, Action::ShiftRight, Action::Remove];
+const ACTIONS: [Action; 6] = [
+    Action::Create,
+    Action::Rename,
+    Action::ShiftLeft,
+    Action::ShiftRight,
+    Action::Remove,
+    Action::Overview,
+];
 /// CMD_DESKTOP + номер стола
 const CMD_DESKTOP: usize = 100;
 
@@ -150,6 +156,8 @@ fn show_menu() {
         })
         .collect();
     entries.extend([
+        Entry::Line,
+        item(CMD_ACTION + 5, "Обзор столов"),
         item(CMD_ACTION, "Новый стол"),
         Entry::Sub(
             "Этот стол",

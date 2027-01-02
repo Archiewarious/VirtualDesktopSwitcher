@@ -4,7 +4,7 @@
 //! Правило действует на первое окно программы и на те, что открылись сразу за ним:
 //! второе окно браузера, открытое позже, остаётся там, где его открыли.
 use crate::config::{self, Rule};
-use crate::win::main_window;
+use crate::win::{is_program_window, main_window, process_of, top_windows};
 use crate::{desktops, hotkeys, overlay, TIMER_RULES};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -12,7 +12,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows::core::{w, HSTRING, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, TRUE};
+use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -142,27 +142,6 @@ fn is_starting(exe: &str, hwnd: HWND) -> bool {
 
 // ---- Открытые программы ----
 
-fn top_windows() -> Vec<HWND> {
-    unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
-        (*(list.0 as *mut Vec<HWND>)).push(hwnd);
-        TRUE
-    }
-    let mut list: Vec<HWND> = Vec::new();
-    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut list as *mut _ as isize)) };
-    list
-}
-
-/// Обычное окно программы, а не подсказка, меню или служебное
-fn is_program_window(hwnd: HWND) -> bool {
-    unsafe {
-        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        IsWindowVisible(hwnd).as_bool()
-            && GetWindow(hwnd, GW_OWNER).is_err()
-            && ex_style & WS_EX_TOOLWINDOW.0 == 0
-            && GetWindowTextLengthW(hwnd) > 0
-    }
-}
-
 /// Открытые сейчас программы: для каждой — правило «открываться там, где она сейчас»
 pub fn open_programs() -> Vec<Rule> {
     let mut list: Vec<Rule> = Vec::new();
@@ -200,12 +179,6 @@ fn path_of(hwnd: HWND) -> Option<PathBuf> {
         return process_path(process_of(inner));
     }
     Some(path)
-}
-
-fn process_of(hwnd: HWND) -> u32 {
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    pid
 }
 
 fn process_path(pid: u32) -> Option<PathBuf> {

@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 While the version is `0.x`, the project is in early development and anything may change.
 
+## [0.5.0-beta] - 2027-01-02
+
+### Added
+- Overview: all desktops on one screen with live pictures of their windows.
+  Click to go to a desktop or a window, drag a window to another desktop or to
+  a new one. Opens with a hotkey (not set by default) or from the tray menu.
+
 ## [0.4.0-beta] - 2027-01-02
 
 ### Added
@@ -104,6 +111,7 @@ First public beta release. (0.1.0-beta was pulled before use — it crashed with
   desktop) no longer crashes with "Target window not found" — the move is
   simply skipped.
 
+[0.5.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.5.0-beta
 [0.4.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.4.0-beta
 [0.3.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.3.0-beta
 [0.2.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.2.0-beta

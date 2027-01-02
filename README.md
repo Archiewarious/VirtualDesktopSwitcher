@@ -19,12 +19,13 @@ Switch Windows virtual desktops with `Alt+1…9` and move windows between them. 
 
 Any combination can be changed in the settings. These actions have no keys until you set them:
 
-- **Browse:** previous desktop, desktop to the left or right.
+- **Browse:** overview of all desktops, previous desktop, desktop to the left or right.
 - **Desktops:** create, rename, move left or right, remove.
 - **Windows:** go to the next desktop together with the window, keep a window or a whole program on all desktops, keep a window on top.
 
 ## What else it does
 
+- Shows all desktops on one screen with live pictures of their windows. Click a desktop or a window to go there, drag a window to move it to another desktop or to a new one. Arrows, Enter, digits and Esc work too. Open it with a hotkey or from the tray menu.
 - Opens programs on their own desktops: for example, Telegram always on desktop 3. The rule applies when the program starts; windows you open later stay where you opened them.
 - Switches desktops with the mouse wheel over the taskbar (off by default).
 - Goes around in a circle: after the last desktop comes the first one (off by default).
@@ -90,12 +91,13 @@ Desktop switching is built on [winvd](https://github.com/Ciantic/VirtualDesktopA
 
 Любое сочетание можно поменять в настройках. Там же можно назначить клавиши остальным действиям, изначально они ничего не занимают:
 
-- **Листать столы:** предыдущий стол, стол слева, стол справа.
+- **Листать столы:** обзор всех столов, предыдущий стол, стол слева, стол справа.
 - **Изменить столы:** создать, назвать, сдвинуть влево или вправо, удалить.
 - **Окна:** перейти на соседний стол вместе с окном, показывать окно или всю программу на всех столах, держать окно поверх всех.
 
 ## Что ещё умеет
 
+- Показывает все столы на одном экране с живыми картинками окон. Щелчок по столу или окну переходит туда, окно можно перетащить на другой стол или на новый. Работают и стрелки, Enter, цифры, Esc. Открывается клавишей или из меню значка.
 - Открывает программы на своих столах: например, Telegram всегда на столе 3. Правило действует при запуске программы, окна, открытые позже, остаются там, где их открыли.
 - Листает столы колесом мыши над панелью задач (включается в настройках).
 - Листает по кругу: после последнего стола идёт первый (включается в настройках).

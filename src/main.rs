@@ -15,6 +15,7 @@ mod hotkeys;
 mod install;
 mod menu;
 mod overlay;
+mod overview;
 mod paint;
 mod rename;
 mod reorder;

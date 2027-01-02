@@ -26,6 +26,8 @@ pub enum Action {
     Switch(u32),
     Move(u32),
     Follow(u32),
+    /// сетка всех столов
+    Overview,
     Previous,
     Left,
     Right,
@@ -44,7 +46,8 @@ pub enum Action {
 }
 
 /// Действия с одной клавишей и их имена в settings.ini
-pub const SINGLE: [(Action, &str); 13] = [
+pub const SINGLE: [(Action, &str); 14] = [
+    (Action::Overview, "Overview"),
     (Action::Previous, "Previous"),
     (Action::Left, "Left"),
     (Action::Right, "Right"),

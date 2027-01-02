@@ -1,7 +1,7 @@
 //! Тонкие обёртки над Win32, общие для всех модулей.
 use std::cell::Cell;
 use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, POINT, RECT};
+use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, POINT, RECT, TRUE};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -70,13 +70,24 @@ pub fn create_window(
 
 /// Монитор под курсором: рабочая область и масштаб (1.0 — это 100%)
 pub fn monitor_at(point: POINT) -> (RECT, f32) {
+    let (info, scale) = monitor_info(point);
+    (info.rcWork, scale)
+}
+
+/// То же, но весь экран вместе с панелью задач
+pub fn screen_at(point: POINT) -> (RECT, f32) {
+    let (info, scale) = monitor_info(point);
+    (info.rcMonitor, scale)
+}
+
+fn monitor_info(point: POINT) -> (MONITORINFO, f32) {
     unsafe {
         let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(monitor, &mut info);
         let (mut dpi, mut dpi_y) = (96, 96);
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
-        (info.rcWork, dpi as f32 / 96.0)
+        (info, dpi as f32 / 96.0)
     }
 }
 
@@ -123,4 +134,34 @@ pub fn registry_bytes(path: PCWSTR, name: PCWSTR) -> Option<Vec<u8>> {
         let mut bytes = vec![0u8; size as usize];
         read(Some(bytes.as_mut_ptr() as _), &mut size).then_some(bytes)
     }
+}
+
+// ---- Чужие окна ----
+
+/// Все окна верхнего уровня, верхние — первыми
+pub fn top_windows() -> Vec<HWND> {
+    unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
+        (*(list.0 as *mut Vec<HWND>)).push(hwnd);
+        TRUE
+    }
+    let mut list: Vec<HWND> = Vec::new();
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut list as *mut _ as isize)) };
+    list
+}
+
+/// Обычное окно программы, а не подсказка, меню или служебное
+pub fn is_program_window(hwnd: HWND) -> bool {
+    unsafe {
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        IsWindowVisible(hwnd).as_bool()
+            && GetWindow(hwnd, GW_OWNER).is_err()
+            && ex_style & WS_EX_TOOLWINDOW.0 == 0
+            && GetWindowTextLengthW(hwnd) > 0
+    }
+}
+
+pub fn process_of(hwnd: HWND) -> u32 {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid
 }

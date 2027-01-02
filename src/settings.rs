@@ -78,7 +78,7 @@ fn rows(page: Page, first_rule: usize) -> Vec<Row> {
             row(Item::Autostart, "Запускать вместе с Windows", ""),
         ],
         Page::More => vec![
-            row(Item::Open(Page::Browse), "Листать столы", "Предыдущий, соседние, колесо мыши"),
+            row(Item::Open(Page::Browse), "Листать столы", "Обзор, предыдущий, соседние, колесо мыши"),
             row(Item::Open(Page::Edit), "Изменить столы", "Создать, назвать, сдвинуть, удалить"),
             row(Item::Open(Page::Windows), "Окна", "На соседний стол, на все столы, поверх всех"),
             row(Item::Open(Page::Programs), "Программы", "Какая на каком столе открывается"),
@@ -86,6 +86,7 @@ fn rows(page: Page, first_rule: usize) -> Vec<Row> {
             row(Item::Theme, "Оформление", ""),
         ],
         Page::Browse => vec![
+            row(Item::Key(Action::Overview), "Обзор столов", "Все столы и окна на одном экране"),
             row(Item::Key(Action::Previous), "Предыдущий стол", ""),
             row(Item::Key(Action::Left), "Стол слева", ""),
             row(Item::Key(Action::Right), "Стол справа", ""),

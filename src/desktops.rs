@@ -1,7 +1,7 @@
 //! Переключение столов, перенос окон и возврат фокуса.
 use crate::hotkeys::Action;
 use crate::win::main_window;
-use crate::{config, overlay, rename, reorder, tray, TIMER_FOCUS, WM_DESKTOPS_CHANGED};
+use crate::{config, overlay, overview, rename, reorder, tray, TIMER_FOCUS, WM_DESKTOPS_CHANGED};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -105,6 +105,7 @@ pub fn sync() {
         let old = CURRENT.get();
         remember(n, id);
         if old.is_some_and(|(_, old)| old != id) {
+            overview::close();
             overlay::show(n);
         }
     }
@@ -128,7 +129,7 @@ fn exists(hwnd: HWND) -> bool {
 }
 
 /// Окно сейчас не рисуется (например, лежит на другом столе)
-fn is_cloaked(hwnd: HWND) -> bool {
+pub fn is_cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     let out = &mut cloaked as *mut u32 as *mut c_void;
     unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out, 4).is_ok() && cloaked != 0 }
@@ -136,7 +137,12 @@ fn is_cloaked(hwnd: HWND) -> bool {
 
 fn active_window() -> Option<HWND> {
     let hwnd = unsafe { GetForegroundWindow() };
-    (exists(hwnd) && !is_cloaked(hwnd)).then_some(hwnd)
+    (exists(hwnd) && !is_cloaked(hwnd) && !overview::is_overview(hwnd)).then_some(hwnd)
+}
+
+/// Закреплено на всех столах само окно или вся его программа
+pub fn is_pinned(hwnd: HWND) -> bool {
+    winvd::is_pinned_window(hwnd).unwrap_or(false) || winvd::is_pinned_app(hwnd).unwrap_or(false)
 }
 
 /// Активное окно, если оно на столе `desktop`. Во время незавершённого
@@ -155,6 +161,7 @@ pub fn run(action: Action) {
         Action::Move(n) if n == cur => recall(cur),
         Action::Move(n) => move_window(cur, n),
         Action::Follow(n) => move_and_follow(cur, n),
+        Action::Overview => overview::toggle(cur),
         Action::Previous => {
             let previous = PREVIOUS.get().and_then(|id| winvd::get_desktop(id).get_index().ok());
             if let Some(n) = previous {
@@ -208,12 +215,51 @@ fn switch_to(cur: u32, n: u32) {
     if n == cur || !ensure_desktop(n) {
         return;
     }
-    if let (Some(hwnd), Some((_, id))) = (active_window(), CURRENT.get()) {
-        LAST_ACTIVE.with_borrow_mut(|map| map.insert(id, hwnd));
-    }
+    save_active_window();
     PENDING.set(None);
     arrive(n);
     focus_last(n);
+}
+
+/// Запомнить, с каким окном работали на текущем столе
+pub fn save_active_window() {
+    if let (Some(hwnd), Some((_, id))) = (active_window(), CURRENT.get()) {
+        LAST_ACTIVE.with_borrow_mut(|map| map.insert(id, hwnd));
+    }
+}
+
+pub fn restore_active_window() {
+    if let Some(n) = known_current() {
+        focus_last(n);
+    }
+}
+
+// ---- Для обзора ----
+
+pub fn go_to(n: u32) {
+    match known_current() {
+        Some(cur) if cur != n => switch_to(cur, n),
+        _ => restore_active_window(),
+    }
+}
+
+pub fn go_to_window(hwnd: HWND, n: u32) {
+    PENDING.set(None);
+    if let Some(id) = id_of(n) {
+        LAST_ACTIVE.with_borrow_mut(|map| map.insert(id, hwnd));
+    }
+    if known_current() != Some(n) {
+        arrive(n);
+    }
+    if unsafe { IsIconic(hwnd) }.as_bool() {
+        let _ = unsafe { ShowWindowAsync(hwnd, SW_RESTORE) };
+    }
+    focus(hwnd, n);
+}
+
+/// Перенести любое окно; `n` сразу за последним столом — на новый стол
+pub fn move_to(hwnd: HWND, n: u32) -> bool {
+    (n < count() || winvd::create_desktop().is_ok()) && winvd::move_window_to_desktop(n, &hwnd).is_ok()
 }
 
 /// Вернуть фокус окну, с которым работали на этом столе
@@ -246,6 +292,7 @@ fn remove(cur: u32, id: GUID) {
 
 fn arrive(n: u32) {
     if winvd::switch_desktop(n).is_ok() {
+        overview::close(); // остался на прежнем столе
         overlay::show(n);
         if let Some(id) = id_of(n) {
             remember(n, id);
