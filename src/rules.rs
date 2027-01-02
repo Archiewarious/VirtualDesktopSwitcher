@@ -1,10 +1,11 @@
-//! Правила для программ: окно выбранной программы открывается на своём столе.
+//! Rules for programs: a window of the chosen program opens on its own desktop.
 //!
-//! О новых окнах сообщает сама Windows (так же их узнаёт панель задач), опроса нет.
-//! Правило действует на первое окно программы и на те, что открылись сразу за ним:
-//! второе окно браузера, открытое позже, остаётся там, где его открыли.
-//! Если правила нет, программа возвращается туда, где стояла до перезагрузки (places.rs).
+//! Windows itself reports new windows (the taskbar learns about them the same way), no polling.
+//! A rule covers the first window of a program and the ones opened right after it:
+//! a second browser window opened later stays where it was opened.
+//! Without a rule the program returns to where it was before the restart (places.rs).
 use crate::config::{self, Rule};
+use crate::lang::fill;
 use crate::win::{is_program_window, main_window, process_of, top_windows};
 use crate::{desktops, hotkeys, overlay, places, settings, TIMER_RULES};
 use std::cell::{Cell, RefCell};
@@ -20,24 +21,24 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Окна, открытые за это время после первого, тоже относятся к запуску программы
+/// Windows opened within this time after the first one also belong to the start of the program
 const STARTUP: Duration = Duration::from_secs(30);
-/// Первые попытки частые, дальше раз в секунду: при входе в Windows Explorer ещё не готов
+/// The first tries are frequent, then once a second: at sign-in Explorer is not ready yet
 const QUICK_TRIES: u32 = 20;
 const MAX_TRIES: u32 = 50;
 
 struct Pending {
     hwnd: HWND,
     tries: u32,
-    /// название и стол, когда программа уже опознана
+    /// name and desktop, once the program is recognized
     target: Option<(String, u32)>,
 }
 
 thread_local! {
     static WATCHING: Cell<bool> = const { Cell::new(false) };
-    /// все окна, которые уже видели: спрятанное и показанное снова — не новое
+    /// all windows seen so far: one that was hidden and shown again is not new
     static KNOWN: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
-    /// программа -> когда открылось её первое окно
+    /// program -> when its first window opened
     static STARTED: RefCell<HashMap<String, Instant>> = RefCell::new(HashMap::new());
     static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
 }
@@ -47,7 +48,7 @@ pub fn shell_message() -> u32 {
     MSG.with(|msg| *msg)
 }
 
-/// Сразу после входа в Windows часть программ могла открыться раньше нас
+/// Right after sign-in some programs could have opened before us
 pub fn start(after_sign_in: bool) {
     apply();
     if !after_sign_in || !WATCHING.get() {
@@ -64,7 +65,7 @@ pub fn start(after_sign_in: bool) {
     on_timer();
 }
 
-/// Начать или закончить следить за окнами по текущим настройкам
+/// Start or stop watching windows according to the current settings
 pub fn apply() {
     places::schedule();
     let wanted = (config::get().remember || !config::rules().is_empty()) && !hotkeys::is_paused();
@@ -86,7 +87,7 @@ pub fn on_shell_event(event: usize, hwnd: HWND) {
     if !WATCHING.get() {
         return;
     }
-    // у полноэкранных окон к коду события добавлен старший бит
+    // for full-screen windows the highest bit is added to the event code
     if let HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED | HSHELL_WINDOWACTIVATED = event as u32 & 0x7FFF {
         places::schedule();
     }
@@ -105,7 +106,7 @@ pub fn on_shell_event(event: usize, hwnd: HWND) {
     }
 }
 
-/// Ещё раз пройти по окнам, которые пока не удалось опознать или перенести
+/// Go through the windows again that could not be recognized or moved yet
 pub fn on_timer() {
     let waiting: Vec<Pending> = PENDING.take().into_iter().filter_map(handle).collect();
     unsafe {
@@ -125,7 +126,7 @@ pub fn is_moving_windows() -> bool {
     PENDING.with_borrow(|list| !list.is_empty())
 }
 
-/// None — с окном закончили
+/// None — done with the window
 fn handle(mut pending: Pending) -> Option<Pending> {
     let hwnd = pending.hwnd;
     pending.tries += 1;
@@ -149,7 +150,7 @@ fn handle(mut pending: Pending) -> Option<Pending> {
     match desktops::send_new_window(hwnd, *desktop) {
         Ok(moved) => {
             if moved {
-                overlay::show_message(&format!("{name} — стол {}", desktop + 1));
+                overlay::show_message(&fill("{} — desktop {}", &[&name, &(desktop + 1)]));
             }
             None
         }
@@ -157,14 +158,14 @@ fn handle(mut pending: Pending) -> Option<Pending> {
     }
 }
 
-/// Программа только запускается: других окон у неё нет или первое открылось недавно.
-/// Заставка не в счёт: пока нет сети, она может висеть долго
+/// The program is just starting: it has no other windows or the first one opened recently.
+/// A splash screen does not count: without a network it can stay for a long time
 fn is_starting(exe: &str, hwnd: HWND) -> bool {
     let first = !windows_of(exe).any(|other| other != hwnd && is_resizable(other));
     STARTED.with_borrow_mut(|started| {
         let key = exe.to_lowercase();
         if first {
-            // заставка могла уже закрыться — отсчёт идёт от неё
+            // the splash screen may have closed already, count from it
             let since = started.entry(key).or_insert_with(Instant::now);
             if since.elapsed() > STARTUP {
                 *since = Instant::now();
@@ -175,7 +176,7 @@ fn is_starting(exe: &str, hwnd: HWND) -> bool {
     })
 }
 
-/// Человек поставил окно на стол: дальше программа открывается там
+/// The user put a window on a desktop: from now on the program opens there
 pub fn settle(hwnd: HWND, desktop: u32) {
     places::schedule();
     if !config::get().remember {
@@ -188,7 +189,7 @@ pub fn settle(hwnd: HWND, desktop: u32) {
     if known.is_some_and(|index| rules[index].desktop == desktop) {
         return;
     }
-    // остальные окна программы на других столах — общего стола у неё нет
+    // other windows of the program are on other desktops, so it has no common one
     let elsewhere = |other| desktops::desktop_of(other).is_some_and(|n| n != desktop);
     if windows_of(&exe).any(|other| other != hwnd && elsewhere(other)) {
         return;
@@ -202,7 +203,7 @@ pub fn settle(hwnd: HWND, desktop: u32) {
     settings::on_rules_changed();
 }
 
-/// Столы удалили или поменяли местами: правила идут вслед за своими столами
+/// Desktops were removed or reordered: the rules follow their desktops
 pub fn renumber(new_number: impl Fn(u32) -> u32) {
     let old = config::rules();
     let mut rules = old.clone();
@@ -213,7 +214,7 @@ pub fn renumber(new_number: impl Fn(u32) -> u32) {
     }
 }
 
-// ---- Открытые программы ----
+// ---- Open programs ----
 
 fn windows_of(exe: &str) -> impl Iterator<Item = HWND> + '_ {
     let same = move |hwnd: &HWND| exe_of(*hwnd).is_some_and(|name| name.eq_ignore_ascii_case(exe));
@@ -224,7 +225,7 @@ fn is_resizable(hwnd: HWND) -> bool {
     unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 }
 }
 
-/// Открытые сейчас программы: для каждой — правило «открываться там, где она сейчас»
+/// Programs open now, each as a rule “open where it is now”
 pub fn open_programs() -> Vec<Rule> {
     let mut list: Vec<Rule> = Vec::new();
     for hwnd in top_windows().into_iter().filter(|hwnd| is_program_window(*hwnd)) {
@@ -236,7 +237,7 @@ pub fn open_programs() -> Vec<Rule> {
         if list.iter().any(|rule| rule.exe.eq_ignore_ascii_case(&exe)) {
             continue;
         }
-        // у спрятанных системных окон стола нет
+        // hidden system windows have no desktop
         let Some(desktop) = desktops::desktop_of(hwnd) else { continue };
         list.push(Rule { name: program_name(&path, &exe), exe, desktop });
     }
@@ -255,7 +256,7 @@ fn file_name(path: &Path) -> Option<String> {
 fn path_of(hwnd: HWND) -> Option<PathBuf> {
     let path = process_path(process_of(hwnd))?;
     if file_name(&path)?.eq_ignore_ascii_case("ApplicationFrameHost.exe") {
-        // приложение из Магазина: рамка общая для всех, сама программа — внутри
+        // an app from the Store: the frame is shared by all of them, the program itself is inside
         let inner = unsafe { FindWindowExW(hwnd, None, w!("Windows.UI.Core.CoreWindow"), None) }.ok()?;
         return process_path(process_of(inner));
     }
@@ -279,7 +280,7 @@ fn program_name(path: &Path, exe: &str) -> String {
     description(path).unwrap_or_else(|| exe.trim_end_matches(".exe").to_string())
 }
 
-/// Название программы из сведений о файле, например «Telegram Desktop»
+/// Name of the program from the file details, for example “Telegram Desktop”
 fn description(path: &Path) -> Option<String> {
     let file = HSTRING::from(path.as_os_str());
     unsafe {

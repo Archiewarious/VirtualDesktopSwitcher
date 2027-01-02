@@ -1,4 +1,5 @@
-//! Установка в LocalAppData, ярлыки, удаление, единственный экземпляр.
+//! Installation to LocalAppData, shortcuts, removal, a single running copy.
+use crate::lang::{fill, to_russian, tr};
 use crate::win::message_box;
 use crate::{autostart, APP_NAME, MAIN_CLASS, OVERVIEW_ARG, WELCOME_ARG};
 use std::os::windows::process::CommandExt;
@@ -49,13 +50,13 @@ pub fn is_installed_copy() -> bool {
     lower(current_exe()) == lower(installed_exe())
 }
 
-// ---- Уже запущенная копия ----
+// ---- The copy that is already running ----
 
 pub fn running_copy() -> Option<HWND> {
     unsafe { FindWindowW(MAIN_CLASS, PCWSTR::null()).ok() }
 }
 
-/// Попросить работающую копию открыть настройки или обзор. false — она не отвечает
+/// Ask the running copy to open the settings or the overview. false — it does not answer
 pub fn ask(running: HWND, message: u32) -> bool {
     unsafe {
         let mut pid = 0;
@@ -66,8 +67,8 @@ pub fn ask(running: HWND, message: u32) -> bool {
     }
 }
 
-/// Закрыть запущенную копию и дождаться её выхода. Второй поиск — версия 0.1
-/// на AutoHotkey: её главное окно названо по пути к exe
+/// Close the running copy and wait until it exits. The second search is for version 0.1
+/// on AutoHotkey: its main window is named after the path of the exe
 pub fn close_running_copy() {
     let old_title = HSTRING::from(installed_exe().as_os_str());
     unsafe {
@@ -92,7 +93,7 @@ pub fn start_self(arg: &str) {
     let _ = Command::new(current_exe()).arg(arg).spawn();
 }
 
-// ---- Установка ----
+// ---- Installation ----
 
 pub fn create_shortcut(
     link: &Path,
@@ -112,26 +113,34 @@ pub fn create_shortcut(
     }
 }
 
-/// Запуск скачанного exe: копия в LocalAppData, ярлыки, старт копии
+/// The downloaded exe was started: copy it to LocalAppData, make shortcuts, start the copy
 pub fn install() {
     let (dir, exe) = (install_dir(), installed_exe());
     let first_time = !exe.exists();
     if let Err(error) = fs::create_dir_all(&dir).and_then(|_| fs::copy(current_exe(), &exe)) {
-        message_box(&format!("Не удалось установить программу:\n{error}"), APP_NAME, MB_ICONERROR);
+        message_box(&fill("Could not install the program:\n{}", &[&error]), APP_NAME, MB_ICONERROR);
         return;
     }
-    // осталась от версии 0.1, новой программе не нужна
+    // left from version 0.1, the new program does not need it
     let _ = fs::remove_file(dir.join("VirtualDesktopAccessor.dll"));
 
-    // при обновлении выключенный автозапуск остаётся выключенным
+    // autostart that was turned off stays off after an update
     if first_time || autostart::is_enabled() {
         autostart::enable(&exe);
     }
     let menu = menu_dir();
     if fs::create_dir_all(&menu).is_ok() {
         let _ = create_shortcut(&menu.join("Virtual Desktop Switcher.lnk"), &exe, "", APP_NAME);
-        let _ = create_shortcut(&menu.join("Обзор столов.lnk"), &exe, OVERVIEW_ARG, "Все столы и окна на одном экране");
-        let _ = create_shortcut(&menu.join("Удалить.lnk"), &exe, "/uninstall", "Удалить Virtual Desktop Switcher");
+        let overview = ("Desktop overview", OVERVIEW_ARG, tr("All desktops and windows on one screen"));
+        let uninstall = ("Uninstall Virtual Desktop Switcher", "/uninstall", tr("Uninstall Virtual Desktop Switcher"));
+        for (name, arg, description) in [overview, uninstall] {
+            let link = |name: &str| menu.join(format!("{name}.lnk"));
+            // the language may have changed since the last time
+            for other in [name, to_russian(name)].into_iter().filter(|other| *other != tr(name)) {
+                let _ = fs::remove_file(link(other));
+            }
+            let _ = create_shortcut(&link(tr(name)), &exe, arg, description);
+        }
     }
     let _ = Command::new(exe).args(first_time.then_some(WELCOME_ARG)).spawn();
 }
@@ -144,16 +153,16 @@ pub fn set_autostart(on: bool) {
     }
 }
 
-/// Удаление: VirtualDesktopSwitcher.exe /uninstall
+/// Removal: VirtualDesktopSwitcher.exe /uninstall
 pub fn uninstall() {
     autostart::disable();
     let _ = fs::remove_dir_all(menu_dir());
-    message_box("Virtual Desktop Switcher удалён.", "Удаление", MB_ICONINFORMATION);
+    message_box(tr("Virtual Desktop Switcher is removed."), tr("Uninstall"), MB_ICONINFORMATION);
     if !is_installed_copy() {
         return;
     }
-    // Работающий exe нельзя удалить изнутри — доудаляет cmd после выхода
-    // (две попытки с паузой на случай, если файл ещё занят антивирусом/системой)
+    // A running exe cannot be deleted from inside, so cmd deletes it after the exit
+    // (two tries with a pause in case an antivirus or the system still holds the file)
     let (dir, exe) = (install_dir(), installed_exe());
     let script = format!(
         r#"/d /c "ping -n 2 127.0.0.1 >nul & del /f /q "{exe}" 2>nul & ping -n 2 127.0.0.1 >nul & del /f /q "{exe}" 2>nul & rd /s /q "{dir}"""#,

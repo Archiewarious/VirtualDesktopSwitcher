@@ -1,4 +1,4 @@
-//! Всплывающие меню: в трее и в окне настроек.
+//! Pop-up menus: in the tray and in the settings window.
 use crate::paint::Theme;
 use windows::core::{w, HSTRING, PCSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -6,14 +6,14 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub enum Entry {
-    /// номер команды (не ноль), текст, галочка
+    /// command number (not zero), text, check mark
     Item(usize, String, bool),
     Sub(&'static str, Vec<Entry>),
     Line,
 }
 
-/// Тёмное меню. Официального способа нет, все пользуются функцией №135 из uxtheme;
-/// если её не станет, меню просто останется светлым
+/// Dark menu. There is no official way, everyone uses function 135 of uxtheme;
+/// if it disappears, the menu will just stay light
 fn apply_theme() {
     unsafe {
         let Ok(module) = LoadLibraryW(w!("uxtheme.dll")) else { return };
@@ -30,7 +30,7 @@ fn apply_theme() {
 
 unsafe fn build(entries: &[Entry]) -> windows::core::Result<HMENU> {
     let menu = CreatePopupMenu()?;
-    // & в названии — просто символ, а не подчёркивание
+    // & in a name is just a character, not an underline
     let plain = |text: &str| HSTRING::from(text.replace('&', "&&"));
     for entry in entries {
         match entry {
@@ -47,7 +47,7 @@ unsafe fn build(entries: &[Entry]) -> windows::core::Result<HMENU> {
     Ok(menu)
 }
 
-/// Показать меню и дождаться выбора. 0 — ничего не выбрано
+/// Show the menu and wait for a choice. 0 — nothing was chosen
 pub fn choose(owner: HWND, entries: &[Entry], default: usize, at: POINT) -> usize {
     apply_theme();
     unsafe {
@@ -55,7 +55,7 @@ pub fn choose(owner: HWND, entries: &[Entry], default: usize, at: POINT) -> usiz
         if default != 0 {
             let _ = SetMenuDefaultItem(menu, default as u32, 0);
         }
-        // без активного окна меню не закроется щелчком мимо него
+        // without an active window a click outside does not close the menu
         let _ = SetForegroundWindow(owner);
         let flags = TPM_RETURNCMD | TPM_NONOTIFY;
         let command = TrackPopupMenuEx(menu, flags.0, at.x, at.y, owner, None);

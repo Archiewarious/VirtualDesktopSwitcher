@@ -1,6 +1,6 @@
 use std::{env, fs, path::Path};
 
-// Иконки, манифест и сведения о версии; номер версии берётся из Cargo.toml
+// Icons, manifest and version details; the version number comes from Cargo.toml
 fn main() {
     let var = |name: &str| env::var(name).unwrap();
     let version = var("CARGO_PKG_VERSION");

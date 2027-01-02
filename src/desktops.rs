@@ -1,5 +1,6 @@
-//! Переключение столов, перенос окон и возврат фокуса.
+//! Switching desktops, moving windows and returning the focus.
 use crate::hotkeys::Action;
+use crate::lang::tr;
 use crate::win::main_window;
 use crate::{config, overlay, overview, rename, reorder, rules, tray, TIMER_FOCUS, WM_DESKTOPS_CHANGED};
 use std::cell::{Cell, RefCell};
@@ -14,11 +15,11 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const MAX_DESKTOPS: u32 = 9;
-const FOCUS_RETRY_MS: u32 = 10; // стол или окно ещё не готовы — пробуем снова
+const FOCUS_RETRY_MS: u32 = 10; // the desktop or the window is not ready yet, try again
 const FOCUS_ATTEMPTS: u32 = 50;
-const FOCUS_CHECK_MS: u32 = 50; // не перехватил ли фокус сам Explorer
+const FOCUS_CHECK_MS: u32 = 50; // check whether Explorer itself has taken the focus
 
-/// Окно, которому надо вернуть фокус, когда стол реально переключится
+/// The window that gets the focus back once the desktop has really switched
 #[derive(Clone, Copy)]
 struct PendingFocus {
     hwnd: HWND,
@@ -27,18 +28,18 @@ struct PendingFocus {
 }
 
 thread_local! {
-    /// текущий стол: номер и постоянный id (номера меняются, когда столы двигают и удаляют)
+    /// current desktop: its number and permanent id (numbers change when desktops are moved and removed)
     static CURRENT: Cell<Option<(u32, GUID)>> = const { Cell::new(None) };
     static PREVIOUS: Cell<Option<GUID>> = const { Cell::new(None) };
-    /// стол -> последнее активное окно на нём
+    /// desktop -> the last active window on it
     static LAST_ACTIVE: RefCell<HashMap<GUID, HWND>> = RefCell::new(HashMap::new());
-    /// последнее перенесённое окно (для «вернуть»)
+    /// the last window sent away, to bring it back
     static LAST_MOVED: Cell<Option<HWND>> = const { Cell::new(None) };
-    /// новое переключение затирает прежнюю запись, так устаревший возврат фокуса отменяется
+    /// a new switch overwrites the old record, which cancels an outdated return of the focus
     static PENDING: Cell<Option<PendingFocus>> = const { Cell::new(None) };
 }
 
-// ---- Состояние столов ----
+// ---- State of the desktops ----
 
 fn current() -> Option<(u32, GUID)> {
     let desktop = winvd::get_current_desktop().ok()?;
@@ -57,12 +58,12 @@ pub fn count() -> u32 {
     winvd::get_desktop_count().unwrap_or(0)
 }
 
-/// Имя, которое человек дал столу; у безымянных столов его нет
+/// The name given by the user; unnamed desktops have none
 pub fn name(n: u32) -> Option<String> {
     winvd::get_desktop(n).get_name().ok().filter(|name| !name.is_empty())
 }
 
-/// Последний известный текущий стол
+/// The last known current desktop
 pub fn known_current() -> Option<u32> {
     CURRENT.get().map(|(n, _)| n)
 }
@@ -71,7 +72,7 @@ pub fn desktop_of(hwnd: HWND) -> Option<u32> {
     winvd::get_desktop_by_window(hwnd).ok()?.get_index().ok()
 }
 
-/// Есть ли стол `n`. Если включено «создавать недостающие», создаёт его
+/// Whether desktop `n` exists. Creates it if “create missing desktops” is on
 fn ensure_desktop(n: u32) -> bool {
     let mut count = count();
     if count > 0 && config::get().create_missing {
@@ -82,8 +83,8 @@ fn ensure_desktop(n: u32) -> bool {
     n < count
 }
 
-/// Следит за столами через реестр: Explorer пишет туда каждое переключение, создание и
-/// переименование. Поток всё время спит, опроса нет
+/// Watches the desktops through the registry: Explorer writes every switch, creation and
+/// renaming there. The thread sleeps all the time, nothing is polled
 pub fn start_watching() {
     let target = main_window().0 as isize;
     std::thread::spawn(move || unsafe {
@@ -99,7 +100,7 @@ pub fn start_watching() {
     });
 }
 
-/// Столы изменились: возможно, переключил не мы, а Win+Ctrl+стрелка или панель задач
+/// The desktops have changed: perhaps switched not by us but by Win+Ctrl+arrow or the taskbar
 pub fn sync() {
     if let Some((n, id)) = current() {
         let old = CURRENT.get();
@@ -121,14 +122,14 @@ fn remember(n: u32, id: GUID) {
     }
 }
 
-// ---- Окна ----
+// ---- Windows ----
 
-/// Окно живо и не спрятано. Окна на других столах тоже подходят: для Windows они видимые
+/// The window is alive and not hidden. Windows on other desktops count too: to the system they are visible
 fn exists(hwnd: HWND) -> bool {
     unsafe { IsWindow(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool() }
 }
 
-/// Окно сейчас не рисуется (например, лежит на другом столе)
+/// The window is not drawn now, for example because it is on another desktop
 pub fn is_cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     let out = &mut cloaked as *mut u32 as *mut c_void;
@@ -140,22 +141,22 @@ fn active_window() -> Option<HWND> {
     (exists(hwnd) && !is_cloaked(hwnd) && !overview::is_overview(hwnd)).then_some(hwnd)
 }
 
-/// Закреплено на всех столах само окно или вся его программа
+/// The window itself or its whole program is on all desktops
 pub fn is_pinned(hwnd: HWND) -> bool {
     winvd::is_pinned_window(hwnd).unwrap_or(false) || winvd::is_pinned_app(hwnd).unwrap_or(false)
 }
 
-/// Активное окно, если оно на столе `desktop`. Во время незавершённого
-/// переключения активным может числиться окно с другого стола, его не трогаем
+/// The active window if it is on `desktop`. While a switch is not finished, a window of
+/// another desktop may still be the active one, leave it alone
 fn active_window_on(desktop: u32) -> Option<HWND> {
     active_window().filter(|&hwnd| desktop_of(hwnd) == Some(desktop))
 }
 
-// ---- Действия ----
+// ---- Actions ----
 
 pub fn run(action: Action) {
     let Some((cur, id)) = current() else { return };
-    remember(cur, id); // стол могли только что сменить не мы, а весть об этом ещё в пути
+    remember(cur, id); // someone else may have just switched the desktop, and the news is still on its way
     match action {
         Action::Switch(n) => switch_to(cur, n),
         Action::Move(n) if n == cur => recall(cur),
@@ -190,13 +191,7 @@ pub fn run(action: Action) {
         Action::Rename => rename::show(cur, id),
         Action::ShiftLeft | Action::ShiftRight => {
             let target = neighbour(cur, action == Action::ShiftRight, false);
-            if let Some(n) = target.filter(|&n| reorder::move_desktop(id, n)) {
-                rules::renumber(|desktop| match desktop {
-                    _ if desktop == cur => n,
-                    _ if desktop == n => cur,
-                    _ => desktop,
-                });
-                remember(n, id);
+            if let Some(n) = target.filter(|&n| move_desktop(cur, n)) {
                 overlay::show(n);
             }
         }
@@ -226,7 +221,7 @@ fn switch_to(cur: u32, n: u32) {
     focus_last(n);
 }
 
-/// Запомнить, с каким окном работали на текущем столе
+/// Remember which window was used on the current desktop
 pub fn save_active_window() {
     if let (Some(hwnd), Some((_, id))) = (active_window(), CURRENT.get()) {
         LAST_ACTIVE.with_borrow_mut(|map| map.insert(id, hwnd));
@@ -239,7 +234,7 @@ pub fn restore_active_window() {
     }
 }
 
-// ---- Для обзора ----
+// ---- For the overview ----
 
 pub fn go_to(n: u32) {
     match known_current() {
@@ -262,7 +257,7 @@ pub fn go_to_window(hwnd: HWND, n: u32) {
     focus(hwnd, n);
 }
 
-/// Перенести любое окно; `n` сразу за последним столом — на новый стол
+/// Move any window; `n` right after the last desktop means a new one
 pub fn move_to(hwnd: HWND, n: u32) -> bool {
     let moved =
         (n < count() || winvd::create_desktop().is_ok()) && winvd::move_window_to_desktop(n, &hwnd).is_ok();
@@ -272,7 +267,7 @@ pub fn move_to(hwnd: HWND, n: u32) -> bool {
     moved
 }
 
-/// Вернуть фокус окну, с которым работали на этом столе
+/// Return the focus to the window last used on this desktop
 fn focus_last(n: u32) {
     let last = id_of(n).and_then(|id| LAST_ACTIVE.with_borrow(|map| map.get(&id).copied()));
     if let Some(hwnd) = last {
@@ -280,10 +275,10 @@ fn focus_last(n: u32) {
     }
 }
 
-/// Удалить текущий стол; его окна окажутся на соседнем
+/// Remove the current desktop; its windows go to the next one
 fn remove(cur: u32, id: GUID) {
     let Some(n) = neighbour(cur, cur == 0, false) else {
-        overlay::show_message("Это единственный стол");
+        overlay::show_message(tr("This is the only desktop"));
         return;
     };
     let Some(target) = id_of(n) else { return };
@@ -297,7 +292,7 @@ fn remove(cur: u32, id: GUID) {
     }
 }
 
-/// Удалить любой стол из обзора. Если он текущий, мы окажемся на соседнем
+/// Remove any desktop from the overview. If it is the current one, we end up on the next one
 pub fn remove_at(n: u32) -> bool {
     let Some(next) = neighbour(n, n == 0, false) else { return false };
     let (Some(id), Some(target)) = (id_of(n), id_of(next)) else { return false };
@@ -311,7 +306,7 @@ pub fn remove_at(n: u32) -> bool {
     destroy(n, id, next, target)
 }
 
-/// Удалить стол `n`, его окна отправить на `next`
+/// Remove desktop `n`, send its windows to `next`
 fn destroy(n: u32, id: GUID, next: u32, target: GUID) -> bool {
     if winvd::remove_desktop(id, target).is_err() {
         return false;
@@ -325,15 +320,41 @@ fn destroy(n: u32, id: GUID, next: u32, target: GUID) -> bool {
     true
 }
 
-/// Новый номер стола `desktop`, когда стол `n` удалили, а его окна ушли на `next`
+/// New number of `desktop` after desktop `n` was removed and its windows went to `next`
 fn after_removal(desktop: u32, n: u32, next: u32) -> u32 {
     let desktop = if desktop == n { next } else { desktop };
     desktop - (desktop > n) as u32
 }
 
+/// Put desktop `from` in place `to`, the ones between them shift by one
+pub fn move_desktop(from: u32, to: u32) -> bool {
+    if !id_of(from).is_some_and(|id| reorder::move_desktop(id, to)) {
+        return false;
+    }
+    rules::renumber(|desktop| after_move(desktop, from, to));
+    if let Some((n, id)) = current() {
+        remember(n, id);
+    }
+    true
+}
+
+/// New number of `desktop` after desktop `from` was put in place `to`
+pub fn after_move(desktop: u32, from: u32, to: u32) -> u32 {
+    match desktop {
+        _ if desktop == from => to,
+        _ if from < desktop && desktop <= to => desktop - 1,
+        _ if to <= desktop && desktop < from => desktop + 1,
+        _ => desktop,
+    }
+}
+
+pub fn rename(n: u32, name: &str) {
+    let _ = winvd::get_desktop(n).set_name(name);
+}
+
 fn arrive(n: u32) {
     if winvd::switch_desktop(n).is_ok() {
-        overview::close(); // остался на прежнем столе
+        overview::close(); // it has stayed on the old desktop
         overlay::show(n);
         if let Some(id) = id_of(n) {
             remember(n, id);
@@ -341,7 +362,7 @@ fn arrive(n: u32) {
     }
 }
 
-/// Перенести активное окно на стол `n` и остаться на текущем
+/// Move the active window to desktop `n` and stay on the current one
 fn move_window(cur: u32, n: u32) {
     let Some(hwnd) = active_window_on(cur) else { return };
     if ensure_desktop(n) {
@@ -351,7 +372,7 @@ fn move_window(cur: u32, n: u32) {
     }
 }
 
-/// «Перенести на текущий стол» = вернуть сюда последнее перенесённое окно
+/// “Send to the current desktop” means: bring back the window sent away last
 fn recall(cur: u32) {
     if let Some(hwnd) = LAST_MOVED.get().filter(|&hwnd| exists(hwnd)) {
         let _ = winvd::move_window_to_desktop(cur, &hwnd);
@@ -361,7 +382,7 @@ fn recall(cur: u32) {
     }
 }
 
-/// Перенести активное окно на стол `n` и перейти туда вместе с ним
+/// Move the active window to desktop `n` and go there with it
 fn move_and_follow(cur: u32, n: u32) {
     if n == cur {
         return;
@@ -380,8 +401,8 @@ fn move_and_follow(cur: u32, n: u32) {
     rules::settle(hwnd, n);
 }
 
-/// Отправить только что открытое окно на его стол. Ok(false) — оно уже там или стола нет,
-/// Err — Windows ещё не знает это окно
+/// Send a newly opened window to its desktop. Ok(false) — it is already there or there is no such
+/// desktop, Err — Windows does not know this window yet
 pub fn send_new_window(hwnd: HWND, n: u32) -> Result<bool, ()> {
     let now = desktop_of(hwnd).ok_or(())?;
     if now == n || !ensure_desktop(n) {
@@ -394,29 +415,31 @@ pub fn send_new_window(hwnd: HWND, n: u32) -> Result<bool, ()> {
     Ok(true)
 }
 
-pub const REFUSED: &str = "Windows не даёт управлять этим окном";
+pub fn refused() -> &'static str {
+    tr("Windows does not allow controlling this window")
+}
 
-/// Показывать активное окно на всех столах или снова только на одном
+/// Show the active window on all desktops, or on one again
 fn toggle_pin() {
     let Some(hwnd) = active_window() else { return };
     let pinned = winvd::is_pinned_window(hwnd).unwrap_or(false);
     let done = if pinned { winvd::unpin_window(hwnd) } else { winvd::pin_window(hwnd) };
     overlay::show_message(match (done, pinned) {
-        (Err(_), _) => REFUSED,
-        (_, true) => "Окно только на этом столе",
-        (_, false) => "Окно на всех столах",
+        (Err(_), _) => refused(),
+        (_, true) => tr("The window is only on this desktop"),
+        (_, false) => tr("The window is on all desktops"),
     });
 }
 
-/// То же для всех окон программы, включая будущие
+/// The same for all windows of the program, future ones too
 fn toggle_pin_app() {
     let Some(hwnd) = active_window() else { return };
     let pinned = winvd::is_pinned_app(hwnd).unwrap_or(false);
     let done = if pinned { winvd::unpin_app(hwnd) } else { winvd::pin_app(hwnd) };
     overlay::show_message(match (done, pinned) {
-        (Err(_), _) => REFUSED,
-        (_, true) => "Программа больше не на всех столах",
-        (_, false) => "Программа на всех столах",
+        (Err(_), _) => refused(),
+        (_, true) => tr("The program is no longer on all desktops"),
+        (_, false) => tr("The program is on all desktops"),
     });
 }
 
@@ -427,14 +450,14 @@ fn toggle_on_top() {
         let place = if on_top { HWND_NOTOPMOST } else { HWND_TOPMOST };
         let done = SetWindowPos(hwnd, place, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         overlay::show_message(match (done, on_top) {
-            (Err(_), _) => REFUSED,
-            (_, true) => "Окно больше не поверх всех",
-            (_, false) => "Окно поверх всех",
+            (Err(_), _) => refused(),
+            (_, true) => tr("The window is no longer on top"),
+            (_, false) => tr("The window is on top of others"),
         });
     }
 }
 
-// ---- Фокус ----
+// ---- Focus ----
 
 fn focus(hwnd: HWND, desktop: u32) {
     try_focus(PendingFocus { hwnd, desktop, attempts: FOCUS_ATTEMPTS });
@@ -461,19 +484,19 @@ fn try_focus(focus: PendingFocus) {
         return;
     }
     if !exists(hwnd) {
-        // окно закрылось — забываем его
+        // the window is closed, forget it
         LAST_ACTIVE.with_borrow_mut(|map| map.retain(|_, known| *known != hwnd));
         return;
     }
-    // окно уехало на другой стол — не тянуть его фокусом обратно
+    // the window has gone to another desktop, do not pull it back with the focus
     if desktop_of(hwnd) != Some(desktop) {
         return;
     }
     if unsafe { GetForegroundWindow() } != hwnd {
         activate(hwnd);
     }
-    // Explorer после переключения сам активирует верхнее окно и может опередить нас;
-    // одна проверка чуть позже это исправит
+    // after a switch Explorer activates the top window itself and may get ahead of us;
+    // one check a little later fixes that
     if attempts > 0 {
         schedule(PendingFocus { attempts: 0, ..focus }, FOCUS_CHECK_MS);
     }
@@ -486,7 +509,7 @@ pub fn activate(hwnd: HWND) {
             let _ = SetForegroundWindow(hwnd);
             return;
         }
-        // Windows разрешает менять активное окно тому, кто делит ввод с нынешним активным
+        // Windows lets those change the active window who share input with the one active now
         let me = GetCurrentThreadId();
         let other = GetWindowThreadProcessId(foreground, None);
         let _ = AttachThreadInput(me, other, TRUE);
@@ -518,5 +541,14 @@ mod tests {
         assert_eq!(all(2, 1), [0, 1, 1, 2]);
         assert_eq!(all(0, 1), [0, 0, 1, 2]);
         assert_eq!(all(3, 2), [0, 1, 2, 2]);
+    }
+
+    #[test]
+    fn numbers_after_moving_a_desktop() {
+        let all = |from, to| [0, 1, 2, 3].map(|desktop| after_move(desktop, from, to));
+        assert_eq!(all(0, 2), [2, 0, 1, 3]);
+        assert_eq!(all(3, 1), [0, 2, 3, 1]);
+        assert_eq!(all(1, 2), [0, 2, 1, 3]);
+        assert_eq!(all(2, 2), [0, 1, 2, 3]);
     }
 }

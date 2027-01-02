@@ -1,4 +1,5 @@
-//! Значок в трее с номером текущего стола, меню и всплывающие уведомления.
+//! Tray icon with the number of the current desktop, its menu and notifications.
+use crate::lang::{fill, tr};
 use crate::menu::{self, Entry};
 use crate::paint::{rect, Canvas, Font};
 use crate::win::{cursor, instance, main_window, message_box, registry_bytes};
@@ -14,7 +15,7 @@ const ICON_APP: usize = 1;
 const ICON_PAUSED: usize = 2;
 
 thread_local! {
-    /// нарисованный значок с номером: его надо освободить после замены
+    /// the icon drawn with a number: it must be freed after it is replaced
     static NUMBER_ICON: Cell<Option<HICON>> = const { Cell::new(None) };
 }
 
@@ -36,13 +37,13 @@ fn icon_data(flags: NOTIFY_ICON_DATA_FLAGS) -> NOTIFYICONDATAW {
     }
 }
 
-/// Explorer рассылает это сообщение, когда панель задач создана заново
+/// Explorer sends this message when the taskbar has been created again
 pub fn taskbar_created_message() -> u32 {
     thread_local!(static MSG: u32 = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
     MSG.with(|msg| *msg)
 }
 
-/// Добавить значок или обновить существующий. false — панели задач ещё нет
+/// Add the icon or update the existing one. false — there is no taskbar yet
 pub fn refresh_icon() -> bool {
     let mut data = icon_data(NIF_MESSAGE | NIF_ICON | NIF_TIP);
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
@@ -55,8 +56,8 @@ pub fn refresh_icon() -> bool {
         resource_icon(if hotkeys::is_paused() { ICON_PAUSED } else { ICON_APP }, size)
     });
     let state = match current {
-        _ if hotkeys::is_paused() => "на паузе".to_string(),
-        Some(n) => format!("стол {}", n + 1),
+        _ if hotkeys::is_paused() => tr("paused").to_string(),
+        Some(n) => fill("desktop {}", &[&(n + 1)]),
         None => format!("v{VERSION}"),
     };
     copy_text(&mut data.szTip, &format!("{APP_NAME} — {state}"));
@@ -75,7 +76,7 @@ fn resource_icon(id: usize, size: i32) -> HICON {
     icon.map(|icon| HICON(icon.0)).unwrap_or_default()
 }
 
-/// Плашка с цифрой: белая на тёмной панели задач, тёмная на светлой
+/// A plate with a digit: white on a dark taskbar, dark on a light one
 fn number_icon(number: u32, size: i32) -> Option<HICON> {
     let path = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
     let light = registry_bytes(path, w!("SystemUsesLightTheme")).is_some_and(|v| v.first() == Some(&1));
@@ -94,7 +95,7 @@ fn number_icon(number: u32, size: i32) -> Option<HICON> {
     let area = rect(0.0, -(s * 0.04).round(), s, s);
     image.text(&number.to_string(), area, &font, digit, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
 
-    // прозрачность берётся из формы плашки
+    // the opacity comes from the shape of the plate
     for (pixel, mask) in image.pixels().iter_mut().zip(shape.pixels().iter()) {
         *pixel = (mask & 0xFF) << 24 | *pixel & 0xFFFFFF;
     }
@@ -127,13 +128,13 @@ pub fn on_event(event: u32) {
     }
 }
 
-// ---- Меню ----
+// ---- Menu ----
 
 const CMD_SETTINGS: usize = 1;
 const CMD_PAUSE: usize = 2;
 const CMD_UNINSTALL: usize = 3;
 const CMD_EXIT: usize = 4;
-/// CMD_ACTION + номер в ACTIONS
+/// CMD_ACTION + number in ACTIONS
 const CMD_ACTION: usize = 50;
 const ACTIONS: [Action; 6] = [
     Action::Create,
@@ -143,7 +144,7 @@ const ACTIONS: [Action; 6] = [
     Action::Remove,
     Action::Overview,
 ];
-/// CMD_DESKTOP + номер стола
+/// CMD_DESKTOP + number of the desktop
 const CMD_DESKTOP: usize = 100;
 
 fn show_menu() {
@@ -152,31 +153,31 @@ fn show_menu() {
     let mut entries: Vec<Entry> = (0..desktops::count())
         .map(|n| {
             let name = desktops::name(n).map_or(String::new(), |name| format!(" — {name}"));
-            Entry::Item(CMD_DESKTOP + n as usize, format!("Стол {}{name}", n + 1), current == Some(n))
+            Entry::Item(CMD_DESKTOP + n as usize, fill("Desktop {}", &[&(n + 1)]) + &name, current == Some(n))
         })
         .collect();
     entries.extend([
         Entry::Line,
-        item(CMD_ACTION + 5, "Обзор столов"),
-        item(CMD_ACTION, "Новый стол"),
+        item(CMD_ACTION + 5, tr("Desktop overview")),
+        item(CMD_ACTION, tr("New desktop")),
         Entry::Sub(
-            "Этот стол",
+            tr("This desktop"),
             vec![
-                item(CMD_ACTION + 1, "Назвать"),
-                item(CMD_ACTION + 2, "Сдвинуть влево"),
-                item(CMD_ACTION + 3, "Сдвинуть вправо"),
-                item(CMD_ACTION + 4, "Удалить"),
+                item(CMD_ACTION + 1, tr("Rename")),
+                item(CMD_ACTION + 2, tr("Move left")),
+                item(CMD_ACTION + 3, tr("Move right")),
+                item(CMD_ACTION + 4, tr("Remove")),
             ],
         ),
         Entry::Line,
-        item(CMD_SETTINGS, "Настройки"),
-        Entry::Item(CMD_PAUSE, "Пауза".to_string(), hotkeys::is_paused()),
+        item(CMD_SETTINGS, tr("Settings")),
+        Entry::Item(CMD_PAUSE, tr("Pause").to_string(), hotkeys::is_paused()),
         Entry::Line,
     ]);
     if install::is_installed_copy() {
-        entries.push(item(CMD_UNINSTALL, "Удалить программу"));
+        entries.push(item(CMD_UNINSTALL, tr("Uninstall…")));
     }
-    entries.push(item(CMD_EXIT, "Выход"));
+    entries.push(item(CMD_EXIT, tr("Exit")));
 
     match menu::choose(main_window(), &entries, CMD_SETTINGS, cursor()) {
         CMD_SETTINGS => settings::show_window(),
@@ -185,8 +186,8 @@ fn show_menu() {
             refresh_icon();
         }
         CMD_UNINSTALL => {
-            let question = "Удалить Virtual Desktop Switcher с компьютера?";
-            if message_box(question, "Удаление", MB_YESNO | MB_ICONERROR | MB_DEFBUTTON2) == IDYES {
+            let question = tr("Remove Virtual Desktop Switcher from this computer?");
+            if message_box(question, tr("Uninstall"), MB_YESNO | MB_ICONERROR | MB_DEFBUTTON2) == IDYES {
                 install::start_self("/uninstall");
             }
         }

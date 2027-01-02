@@ -1,4 +1,4 @@
-//! Тонкие обёртки над Win32, общие для всех модулей.
+//! Thin wrappers over Win32 shared by all modules.
 use std::cell::Cell;
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, POINT, RECT, TRUE};
@@ -39,8 +39,8 @@ pub fn register_class(name: PCWSTR, proc: WNDPROC) {
     }
 }
 
-/// Прямоугольник — (x, y, ширина, высота). Обычное окно с родителем `main_window()`
-/// не появляется на панели задач
+/// The rectangle is (x, y, width, height). An ordinary window owned by `main_window()`
+/// does not appear on the taskbar
 pub fn create_window(
     ex_style: WINDOW_EX_STYLE,
     class: PCWSTR,
@@ -69,13 +69,13 @@ pub fn create_window(
     }
 }
 
-/// Монитор под курсором: рабочая область и масштаб (1.0 — это 100%)
+/// The monitor under the pointer: its work area and scale (1.0 is 100%)
 pub fn monitor_at(point: POINT) -> (RECT, f32) {
     let (info, scale) = monitor_info(point);
     (info.rcWork, scale)
 }
 
-/// То же, но весь экран вместе с панелью задач
+/// The same, but the whole screen with the taskbar
 pub fn screen_at(point: POINT) -> (RECT, f32) {
     let (info, scale) = monitor_info(point);
     (info.rcMonitor, scale)
@@ -98,8 +98,8 @@ pub fn cursor() -> POINT {
     point
 }
 
-/// Место для окна с заголовком посередине монитора под курсором.
-/// `w` и `h` — размер содержимого при масштабе 100%
+/// Place for a window with a title bar in the middle of the monitor under the pointer.
+/// `w` and `h` are the size of the contents at 100% scale
 pub fn place_on_screen(w: f32, h: f32, style: WINDOW_STYLE) -> ((i32, i32, i32, i32), f32) {
     let (area, scale) = monitor_at(cursor());
     let mut frame =
@@ -122,7 +122,7 @@ pub fn message_box(text: &str, title: &str, flags: MESSAGEBOX_STYLE) -> MESSAGEB
     unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), flags | MB_SETFOREGROUND) }
 }
 
-/// Значение из HKEY_CURRENT_USER как есть
+/// A value from HKEY_CURRENT_USER as it is
 pub fn registry_bytes(path: PCWSTR, name: PCWSTR) -> Option<Vec<u8>> {
     unsafe {
         let mut size = 0;
@@ -137,9 +137,9 @@ pub fn registry_bytes(path: PCWSTR, name: PCWSTR) -> Option<Vec<u8>> {
     }
 }
 
-// ---- Чужие окна ----
+// ---- Windows of other programs ----
 
-/// Все окна верхнего уровня, верхние — первыми
+/// All top-level windows, top ones first
 pub fn top_windows() -> Vec<HWND> {
     unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
         (*(list.0 as *mut Vec<HWND>)).push(hwnd);
@@ -150,7 +150,7 @@ pub fn top_windows() -> Vec<HWND> {
     list
 }
 
-/// Обычное окно программы, а не подсказка, меню или служебное
+/// An ordinary program window, not a tooltip, a menu or a service one
 pub fn is_program_window(hwnd: HWND) -> bool {
     unsafe {
         let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;

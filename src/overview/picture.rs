@@ -1,5 +1,5 @@
-//! Живая картинка чужого окна. Её рисует сама Windows (DWM) поверх нашего окна: снимать
-//! и обновлять ничего не надо, менять можно только место и прозрачность.
+//! A live picture of another window. Windows itself (DWM) draws it over our window: nothing has
+//! to be captured or refreshed, only the place and the opacity can be changed.
 use crate::paint::{rect, Rect};
 use std::ffi::c_void;
 use windows::Win32::Foundation::{BOOL, HWND, RECT, SIZE};
@@ -12,32 +12,32 @@ pub struct Picture {
 }
 
 impl Picture {
-    /// Пока картинку не поставили на место, её не видно
+    /// The picture is invisible until it is placed
     pub fn new(target: HWND, source: HWND) -> Option<Picture> {
         let id = unsafe { DwmRegisterThumbnail(target, source) }.ok()?;
         Some(Picture { target, source, id })
     }
 
-    /// Картинка поверх остальных: они лежат в порядке создания, поэтому создаём заново
+    /// Put the picture above the others: they lie in the order of creation, so create it again
     pub fn raise(&mut self) {
         if let Some(new) = Picture::new(self.target, self.source) {
             *self = new;
         }
     }
 
-    /// Ширина к высоте
+    /// Width to height
     pub fn aspect(&self) -> f32 {
         let size = unsafe { DwmQueryThumbnailSourceSize(self.id) }.unwrap_or(SIZE { cx: 16, cy: 9 });
         size.cx.max(1) as f32 / size.cy.max(1) as f32
     }
 
-    /// Показывать только часть окна
+    /// Show only a part of the window
     pub fn crop(&self, part: RECT) {
         let source = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTSOURCE, rcSource: part, ..Default::default() };
         let _ = unsafe { DwmUpdateThumbnailProperties(self.id, &source) };
     }
 
-    /// `opacity` — от 0 (не видно) до 1
+    /// `opacity` — from 0 (invisible) to 1
     pub fn place(&self, area: Rect, opacity: f32) {
         let px = |value: f32| value.round() as i32;
         let opacity = (opacity * 255.0).round() as u8;
@@ -63,8 +63,8 @@ impl Drop for Picture {
     }
 }
 
-/// Видимые границы окна на экране, без невидимых полей, за которые его тянут.
-/// Ровно столько показывает и картинка
+/// Visible borders of a window on the screen, without the invisible margins used for resizing.
+/// The picture shows exactly the same area
 pub fn bounds(hwnd: HWND) -> RECT {
     let mut area = RECT::default();
     let out = &mut area as *mut RECT as *mut c_void;
@@ -72,14 +72,14 @@ pub fn bounds(hwnd: HWND) -> RECT {
     area
 }
 
-/// Спрятанное так окно рисуется как обычно, но на экране его нет
+/// A window hidden this way is drawn as usual, but it is not on the screen
 pub fn set_cloaked(hwnd: HWND, on: bool) {
     let on = BOOL::from(on);
     let value = &on as *const BOOL as *const c_void;
     let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, value, size_of::<BOOL>() as u32) };
 }
 
-/// Прямоугольник экрана относительно его части, которая начинается в `origin`
+/// A rectangle of the screen relative to the part that starts at `origin`
 pub fn relative(area: RECT, origin: (i32, i32)) -> Rect {
     rect(
         (area.left - origin.0) as f32,

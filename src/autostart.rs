@@ -1,8 +1,8 @@
-//! Запуск при входе в Windows через Планировщик заданий.
+//! Start at sign-in through Task Scheduler.
 //!
-//! Папку «Автозагрузка» Windows обрабатывает в последнюю очередь: программа появлялась через
-//! десятки секунд после входа. Задание стартует сразу, ещё до панели задач. Прав администратора
-//! не нужно. Если Планировщик запрещён, остаётся обычный ярлык в автозагрузке.
+//! Windows gets to the Startup folder last: the program appeared tens of seconds after sign-in.
+//! The task starts at once, even before the taskbar. Administrator rights are not needed.
+//! If Task Scheduler is forbidden, an ordinary shortcut in the Startup folder is used.
 use crate::install::{create_shortcut, known_folder};
 use crate::{APP_NAME, AUTOSTART_ARG, TASK_NAME};
 use std::path::{Path, PathBuf};
@@ -72,7 +72,7 @@ fn create_task(exe: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Priority 4 — обычный приоритет; по умолчанию задания запускаются с пониженным
+/// Priority 4 is normal; by default tasks start with a lower one
 fn task_xml(user: &str, exe: &str) -> String {
     let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let (user, exe) = (escape(user), escape(exe));
@@ -104,7 +104,7 @@ mod tests {
     use super::*;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 
-    /// Меняет настоящий Планировщик, поэтому запускается вручную: cargo test -- --ignored
+    /// Changes the real Task Scheduler, so it is run by hand: cargo test -- --ignored
     #[test]
     #[ignore]
     fn creates_and_removes_task() {
@@ -118,8 +118,8 @@ mod tests {
 
     #[test]
     fn escapes_names_in_task() {
-        let xml = task_xml("PC\\Том & Co", "C:\\A&B\\app.exe");
-        assert!(xml.contains("<UserId>PC\\Том &amp; Co</UserId>"));
+        let xml = task_xml("PC\\Tom & Co", "C:\\A&B\\app.exe");
+        assert!(xml.contains("<UserId>PC\\Tom &amp; Co</UserId>"));
         assert!(xml.contains("<Command>\"C:\\A&amp;B\\app.exe\"</Command>"));
     }
 }

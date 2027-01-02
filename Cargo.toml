@@ -1,6 +1,6 @@
 [package]
 name = "virtual-desktop-switcher"
-version = "0.7.0-beta"
+version = "0.8.0-beta"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 publish = false
@@ -10,10 +10,11 @@ name = "VirtualDesktopSwitcher"
 path = "src/main.rs"
 
 [dependencies]
-# та же библиотека, что внутри VirtualDesktopAccessor.dll; windows должен совпадать с её версией
+# the same library that is inside VirtualDesktopAccessor.dll; windows must match its version
 winvd = "=0.0.49"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",

@@ -1,4 +1,4 @@
-//! Оверлей: номер стола (или короткое сообщение) поверх всех окон, затем плавно гаснет.
+//! Overlay: the desktop number (or a short message) on top of all windows, then it fades away.
 use crate::paint::{paint_window, rect, Canvas, Font, Theme};
 use crate::win::{create_window, cursor, main_window, monitor_at, register_class};
 use crate::{config, desktops, TIMER_OVERLAY};
@@ -16,7 +16,7 @@ const ALPHA: u8 = 235;
 const FADE_INTERVAL_MS: u32 = 16;
 const FADE_STEP: u8 = 16;
 
-// Размеры для масштаба 100%
+// Sizes at 100% scale
 const WIDTH: f32 = 220.0;
 const HEIGHT: f32 = 150.0;
 const NAME_HEIGHT: f32 = 26.0;
@@ -39,14 +39,14 @@ thread_local! {
     static CURRENT_ALPHA: Cell<u8> = const { Cell::new(0) };
 }
 
-/// Окно создаётся один раз, при первом показе
+/// The window is created once, when it is first shown
 fn window() -> HWND {
     if let Some(hwnd) = WINDOW.get() {
         return hwnd;
     }
     let class = w!("VirtualDesktopSwitcherOverlay");
     register_class(class, Some(overlay_proc));
-    // клики проходят насквозь, фокус оверлей никогда не забирает
+    // clicks go through, the overlay never takes the focus
     let ex_style =
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
     let hwnd = create_window(ex_style, class, "", WS_POPUP, (0, 0, 0, 0), None, 0);
@@ -57,10 +57,10 @@ fn window() -> HWND {
     hwnd
 }
 
-/// Подготовить окно и шрифты заранее, чтобы и первый показ был мгновенным
+/// Prepare the window and the fonts in advance, so that the first time is instant too
 pub fn warm_up() {
     window();
-    let content = Content::Desktop { number: 1, count: 1, name: Some("А".to_string()) };
+    let content = Content::Desktop { number: 1, count: 1, name: Some("A".to_string()) };
     draw(&mut Canvas::new(8, 8), &View { content, theme: Theme::current(), scale: 1.0 });
 }
 
@@ -93,7 +93,7 @@ fn present(content: Content) {
         };
         let (w, h) = ((w * scale).round() as i32, (h * scale).round() as i32);
         let (x, y) = if config.overlay_at_cursor {
-            // под курсором, но целиком на мониторе
+            // under the pointer, but entirely on the monitor
             let below = cursor.y + (28.0 * monitor_scale) as i32;
             let y = if below + h > area.bottom { cursor.y - h - 12 } else { below };
             (cursor.x - w / 2, y)
@@ -113,7 +113,7 @@ fn present(content: Content) {
     }
 }
 
-/// Шаг затухания
+/// One step of fading
 pub fn on_timer() {
     let Some(hwnd) = WINDOW.get() else { return };
     let alpha = CURRENT_ALPHA.get().saturating_sub(FADE_STEP);
@@ -160,7 +160,7 @@ fn draw(canvas: &mut Canvas, view: &View) {
     }
 }
 
-/// Ряд точек — по одной на стол, текущий вытянут и покрашен в цвет Windows
+/// A row of dots, one for each desktop; the current one is longer and has the accent color
 fn draw_dots(canvas: &mut Canvas, theme: Theme, s: f32, current: u32, count: u32) {
     let count = count.clamp(1, 20) as f32;
     let (dot, active, mut gap) = (9.0 * s, 26.0 * s, 8.0 * s);

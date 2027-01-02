@@ -1,14 +1,18 @@
-//! Обзор столов: сетка всех столов с живыми картинками окон на весь экран.
+//! Overview: a full-screen grid of all desktops with live pictures of their windows.
 //!
-//! Щелчок по столу или окну переходит туда, окно можно перетащить на другой стол. Крестик
-//! закрывает окно или удаляет стол. Обзор плавно вырастает из рабочего стола и сжимается в него.
+//! A click on a desktop or a window goes there. Windows are dragged to other desktops, desktops
+//! are dragged to other places, a click on a name edits it. Crosses close windows and remove
+//! desktops. Typing looks for a window. The overview grows out of the desktop and back into it.
 mod layout;
 mod motion;
 mod picture;
+mod search;
 
+use crate::field::Field;
+use crate::lang::{fill, tr};
 use crate::paint::{self, paint_window, rect, Canvas, Color, Font, Rect, Theme};
 use crate::win::{create_window, cursor, is_program_window, process_of, register_class, screen_at, top_windows};
-use crate::{desktops, overlay};
+use crate::{desktops, overlay, rules};
 use motion::{Motion, Phase, WM_FRAME};
 use picture::{bounds, relative, set_cloaked, Picture};
 use std::cell::RefCell;
@@ -19,25 +23,30 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-// Размеры для масштаба 100%
+// Sizes at 100% scale
 const MARGIN: f32 = 32.0;
 const GAP: f32 = 24.0;
-/// строка с номером, названием и крестиком над столом
+/// the search box above the grid
+const SEARCH: Rect = Rect { x: 0.0, y: 16.0, w: 480.0, h: 40.0 };
+/// the line with the number, the name and the cross above a desktop
 const HEADER: f32 = 38.0;
 const PADDING: f32 = 14.0;
-/// заголовок и крестик над картинкой окна
+/// title and cross above the picture of a window
 const CAPTION: f32 = 30.0;
-/// насколько надо сдвинуть мышь, чтобы щелчок стал перетаскиванием
+/// how far the mouse must move to turn a click into a drag
 const DRAG_START: f32 = 6.0;
 
-/// Как крестик закрытия в самой Windows
+/// How visible the windows are that the search did not find
+const DIMMED: f32 = 0.15;
+
+/// The same as the close button of Windows itself
 const RED: Color = 0xC42B1C;
 const WHITE: Color = 0xFFFFFF;
 
-/// Левая кнопка нажата: бит в WM_MOUSEMOVE
+/// The left button is down: a bit in WM_MOUSEMOVE
 const MK_LBUTTON: u32 = 1;
 
-/// Проверять, не закрылось ли какое-нибудь окно
+/// Check whether some window has closed
 const TIMER_CLOSED: usize = 1;
 const CHECK_MS: u32 = 100;
 
@@ -45,33 +54,39 @@ struct Window {
     hwnd: HWND,
     desktop: u32,
     title: String,
-    /// ширина к высоте
+    /// the title and the program, for the search
+    words: String,
+    /// width to height
     aspect: f32,
     picture: Picture,
-    /// где окно стоит на самом столе; свёрнутое — нигде
+    /// where the window is on the desktop itself; a minimized one is nowhere
     home: Option<Rect>,
-    /// место картинки в сетке, без заголовка
+    /// place of the picture in the grid, without the title
     area: Rect,
-    /// где картинка сейчас и откуда она туда движется
+    /// where the picture is now and where it is moving from
     now: Rect,
     from: Rect,
+    /// 1 or less when the search did not find the window
+    opacity: f32,
 }
 
-/// Обои или панель задач: видны, пока стол вырастает на весь экран
+/// Wallpaper or taskbar: visible while a desktop grows to the full screen
 struct Backdrop {
     picture: Picture,
     area: Rect,
 }
 
-/// Что под курсором
+/// What is under the pointer
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hit {
-    /// номер в списке окон
+    /// number in the list of windows
     Window(usize),
-    /// крестик окна
+    /// cross of a window
     Close(usize),
     Desktop(u32),
-    /// крестик стола
+    /// number and name above a desktop
+    Name(u32),
+    /// cross of a desktop
     Remove(u32),
 }
 
@@ -80,56 +95,85 @@ struct Press {
     x: f32,
     y: f32,
     dragging: bool,
+    /// how far the mouse has moved since then
+    offset: (f32, f32),
+}
+
+/// A desktop on its way to another place
+#[derive(Clone, Copy)]
+struct Carried {
+    /// the place it would take now
+    now: u32,
+    /// its number before the drag
+    from: u32,
+}
+
+/// The name of a desktop is being edited
+struct Editor {
+    field: Field,
+    desktop: u32,
 }
 
 struct State {
     hwnd: HWND,
-    /// левый верхний угол экрана
+    /// top left corner of the screen
     origin: (i32, i32),
     w: i32,
     h: i32,
     scale: f32,
     theme: Theme,
     current: u32,
-    /// стол, выбранный стрелками
+    /// desktop selected with the arrow keys
     selected: Option<u32>,
-    /// верхние — первыми
+    /// top ones first
     windows: Vec<Window>,
+    /// names of the desktops, in their order on the screen
+    names: Vec<Option<String>>,
     backdrop: Vec<Backdrop>,
-    /// по одному на стол, последний — «Новый стол»
+    /// one for each desktop, the last is “New desktop”
     tiles: Vec<Rect>,
-    /// всё, что не меняется при движении мыши
+    /// everything that does not change when the mouse moves
     base: Canvas,
     hover: Option<Hit>,
     press: Option<Press>,
+    carried: Option<Carried>,
+    editor: Option<Editor>,
+    /// what has been typed to find a window
+    query: String,
+    /// windows found by it, the best ones first
+    found: Vec<HWND>,
+    /// which of them Enter opens
+    choice: usize,
     motion: Option<Motion>,
-    /// 0 — стол во весь экран, 1 — в сетке
+    /// 0 — the desktop fills the screen, 1 — it is in the grid
     zoom: f32,
-    /// что сделать, когда стол вырастет на весь экран
+    /// what to do when the desktop has grown to the full screen
     after: Option<Command>,
-    /// удаляется текущий стол: Windows активирует окна соседнего, но закрываться рано
+    /// the current desktop is being removed: Windows activates windows of the next one, too early to close
     removing: bool,
 }
 
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
 
-/// Внутри нельзя спрашивать Windows о столах: пока она отвечает, к нашему окну приходят
-/// сообщения, а состояние занято
+/// Do not ask Windows about desktops inside: while it answers, messages come to our window,
+/// and the state is busy
 fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
     STATE.with_borrow_mut(|state| state.as_mut().map(f))
 }
 
-// ---- Открыть и закрыть ----
+// ---- Open and close ----
 
 pub fn toggle(current: u32) {
     if is_open() {
+        finish_rename(true);
+        cancel_drag();
         execute(Command::Cancel);
     } else {
         open(current, true);
     }
 }
 
-/// Само окно обзора: его не надо запоминать и переносить, как окна программ
+/// The overview window itself: it must not be remembered and moved like windows of programs
 pub fn is_overview(hwnd: HWND) -> bool {
     STATE.with_borrow(|state| state.as_ref().is_some_and(|state| state.hwnd == hwnd))
 }
@@ -145,9 +189,10 @@ fn open(current: u32, smoothly: bool) {
     let (screen, scale) = screen_at(cursor());
     let (w, h) = (screen.right - screen.left, screen.bottom - screen.top);
     let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-    let hwnd = create_window(style, class, "Обзор столов", WS_POPUP, (screen.left, screen.top, w, h), None, 0);
+    let place = (screen.left, screen.top, w, h);
+    let hwnd = create_window(style, class, tr("Desktop overview"), WS_POPUP | WS_CLIPCHILDREN, place, None, 0);
     let origin = (screen.left, screen.top);
-    // обои создаём первыми: они ниже всех окон
+    // the wallpaper goes first: it is below all windows
     let backdrop = collect_backdrop(hwnd, screen);
     STATE.set(Some(State {
         hwnd,
@@ -159,11 +204,17 @@ fn open(current: u32, smoothly: bool) {
         current,
         selected: None,
         windows: collect_windows(hwnd, current, origin),
+        names: Vec::new(),
         backdrop,
         tiles: Vec::new(),
         base: Canvas::new(1, 1),
         hover: None,
         press: None,
+        carried: None,
+        editor: None,
+        query: String::new(),
+        found: Vec::new(),
+        choice: 0,
         motion: None,
         zoom: if smoothly { 0.0 } else { 1.0 },
         after: None,
@@ -172,7 +223,7 @@ fn open(current: u32, smoothly: bool) {
     lay_out();
     with_state(|state| state.place_zoomed(current));
     unsafe {
-        // картинки появились бы раньше, чем нарисуется само окно
+        // the pictures would appear before the window itself is drawn
         set_cloaked(hwnd, true);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = UpdateWindow(hwnd);
@@ -186,29 +237,29 @@ fn open(current: u32, smoothly: bool) {
 }
 
 pub fn close() {
-    // сначала забираем состояние: DestroyWindow вызывает обработчик окна
+    // take the state first: DestroyWindow calls the window procedure
     if let Some(state) = STATE.take() {
         let hwnd = state.hwnd;
-        drop(state); // картинки живут не дольше окна
+        drop(state); // pictures live no longer than the window
         let _ = unsafe { DestroyWindow(hwnd) };
     }
 }
 
-/// Окна всех столов, верхние — первыми
+/// Windows of all desktops, top ones first
 fn collect_windows(target: HWND, current: u32, origin: (i32, i32)) -> Vec<Window> {
     let mut list = Vec::new();
-    // картинка, созданная позже, лежит выше, поэтому начинаем с нижних окон
+    // a picture created later lies higher, so start from the bottom windows
     for hwnd in top_windows().into_iter().rev() {
         if !is_program_window(hwnd) || process_of(hwnd) == std::process::id() {
             continue;
         }
-        // окна, закреплённые на всех столах, показываем на текущем
+        // windows that are on all desktops are shown on the current one
         let Some(desktop) = desktops::desktop_of(hwnd)
             .or_else(|| desktops::is_pinned(hwnd).then_some(current))
         else {
             continue;
         };
-        // на своём столе окно видно, а на чужом его прячет Windows; прочие скрытые — «призраки»
+        // a window is visible on its own desktop and hidden by Windows on others; the rest are “ghosts”
         if desktop == current && desktops::is_cloaked(hwnd) {
             continue;
         }
@@ -216,16 +267,20 @@ fn collect_windows(target: HWND, current: u32, origin: (i32, i32)) -> Vec<Window
         let mut title = [0u16; 200];
         let len = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
         let nowhere = rect(0.0, 0.0, 0.0, 0.0);
+        let title = String::from_utf16_lossy(&title[..len]);
+        let program = rules::exe_of(hwnd).unwrap_or_default();
         list.push(Window {
             hwnd,
             desktop,
-            title: String::from_utf16_lossy(&title[..len]),
+            words: format!("{title} {}", program.trim_end_matches(".exe")),
+            title,
             aspect: picture.aspect().clamp(0.4, 4.0),
             picture,
             home: home_of(hwnd, origin),
             area: nowhere,
             now: nowhere,
             from: nowhere,
+            opacity: 1.0,
         });
     }
     list.reverse();
@@ -242,7 +297,7 @@ fn collect_backdrop(target: HWND, screen: RECT) -> Vec<Backdrop> {
     let windows = classes.into_iter().filter_map(|class| unsafe { FindWindowW(class, None) }.ok());
     let show = |hwnd| {
         let all = bounds(hwnd);
-        // обои общие на все мониторы, нужна часть на этом
+        // the wallpaper spans all monitors, take the part on this one
         let mut part = RECT::default();
         if !unsafe { IntersectRect(&mut part, &all, &screen) }.as_bool() {
             return None;
@@ -259,31 +314,36 @@ fn collect_backdrop(target: HWND, screen: RECT) -> Vec<Backdrop> {
     windows.filter_map(show).collect()
 }
 
-// ---- Расположение ----
+// ---- Layout ----
 
-/// Разложить столы и окна заново и перерисовать подложку
+/// Place the desktops and windows again and redraw the background
 fn lay_out() {
-    let names: Vec<Option<String>> = (0..desktops::count()).map(desktops::name).collect();
-    with_state(|state| state.lay_out(&names));
+    let names = (0..desktops::count()).map(desktops::name).collect();
+    with_state(|state| {
+        state.names = names;
+        state.arrange();
+    });
 }
 
-/// То же, но окна доедут до новых мест плавно
+/// The same, but the windows move to their new places smoothly
 fn rearrange() {
     lay_out();
     let point = cursor();
     with_state(|state| {
-        // под неподвижной мышью теперь другое окно
+        // another window is now under the mouse that did not move
         state.hover = state.hit((point.x - state.origin.0) as f32, (point.y - state.origin.1) as f32);
     });
     start(Phase::Move);
 }
 
 impl State {
-    fn lay_out(&mut self, names: &[Option<String>]) {
+    fn arrange(&mut self) {
         let s = self.scale;
-        let count = names.len() as u32;
-        self.tiles =
-            layout::grid(count as usize + 1, self.w as f32, self.h as f32, MARGIN * s, GAP * s, HEADER * s);
+        let count = self.names.len() as u32;
+        let top = (SEARCH.y + SEARCH.h - GAP / 2.0) * s;
+        let room = self.h as f32 - top;
+        self.tiles = layout::grid(count as usize + 1, self.w as f32, room, MARGIN * s, GAP * s, HEADER * s);
+        self.tiles.iter_mut().for_each(|tile| tile.y += top);
         for n in 0..count {
             let room = self.desk(n).inset(PADDING * s);
             let on_desktop = || self.windows.iter().enumerate().filter(|(_, window)| window.desktop == n);
@@ -294,11 +354,33 @@ impl State {
                 self.windows[index].area = area;
             }
         }
-        self.draw_base(names);
+        self.search();
+    }
+
+    /// Mark the windows that fit the typed text, redraw the background
+    fn search(&mut self) {
+        let words: Vec<&str> = self.windows.iter().map(|window| window.words.as_str()).collect();
+        let found = search::find(&self.query, &words);
+        self.found = found.iter().map(|index| self.windows[*index].hwnd).collect();
+        self.choice = self.choice.min(self.found.len().saturating_sub(1));
+        for (index, window) in self.windows.iter_mut().enumerate() {
+            window.opacity = if self.query.is_empty() || found.contains(&index) { 1.0 } else { DIMMED };
+        }
+        self.draw_base();
         self.repaint();
     }
 
-    /// Прямоугольник стола без строки с номером
+    /// Renumber everything as if desktop `from` already was in place `to`
+    fn shift(&mut self, from: u32, to: u32) {
+        let new = |n| desktops::after_move(n, from, to);
+        self.windows.iter_mut().for_each(|window| window.desktop = new(window.desktop));
+        self.current = new(self.current);
+        self.selected = self.selected.map(new);
+        let name = self.names.remove(from as usize);
+        self.names.insert(to as usize, name);
+    }
+
+    /// Rectangle of a desktop without the line above it
     fn desk(&self, n: u32) -> Rect {
         let tile = self.tiles[n as usize];
         let header = HEADER * self.scale;
@@ -309,14 +391,27 @@ impl State {
         (n as usize) + 1 < self.tiles.len()
     }
 
-    /// Крестик стола: справа над ним. У единственного стола его нет
+    /// Number and name above a desktop
+    fn name_area(&self, n: u32) -> Rect {
+        let (tile, s) = (self.tiles[n as usize], self.scale);
+        rect(tile.x, tile.y, tile.w - (CAPTION + 8.0) * s, (HEADER - 4.0) * s)
+    }
+
+    /// The box where the name is edited, to the right of the number
+    fn field_area(&self, n: u32) -> Rect {
+        let Rect { x, y, w, h } = self.name_area(n);
+        let number = if n < 9 { 30.0 } else { 42.0 } * self.scale;
+        rect(x + number, y, w - number, h)
+    }
+
+    /// Cross of a desktop: above it, on the right. The only desktop has none
     fn remove_button(&self, n: u32) -> Option<Rect> {
         let (tile, size) = (self.tiles[n as usize], CAPTION * self.scale);
         let can_remove = self.is_desktop(n) && self.tiles.len() > 2;
         can_remove.then(|| rect(tile.x + tile.w - size, tile.y + (HEADER * self.scale - size) / 2.0, size, size))
     }
 
-    /// Крестик окна: справа над картинкой
+    /// Cross of a window: above the picture, on the right
     fn close_button(&self, index: usize) -> Rect {
         let (area, size) = (self.windows[index].area, CAPTION * self.scale);
         rect(area.x + area.w - size, area.y - size, size, size)
@@ -337,12 +432,21 @@ impl State {
             return Some(if close { Hit::Close(index) } else { Hit::Window(index) });
         }
         let n = self.tile_at(x, y)?;
-        let remove = self.remove_button(n).is_some_and(|button| button.contains(x, y));
-        Some(if remove { Hit::Remove(n) } else { Hit::Desktop(n) })
+        if self.remove_button(n).is_some_and(|button| button.contains(x, y)) {
+            return Some(Hit::Remove(n));
+        }
+        let named = self.is_desktop(n) && self.name_area(n).contains(x, y);
+        Some(if named { Hit::Name(n) } else { Hit::Desktop(n) })
     }
 
     fn repaint(&self) {
         let _ = unsafe { InvalidateRect(self.hwnd, None, false) };
+    }
+
+    /// The window found by the typed text that Enter opens
+    fn chosen(&self) -> Option<&Window> {
+        let hwnd = self.found.get(self.choice)?;
+        self.windows.iter().find(|window| window.hwnd == *hwnd)
     }
 
     fn dragged(&self) -> Option<usize> {
@@ -353,15 +457,10 @@ impl State {
     }
 }
 
-// ---- Движение ----
+// ---- Motion ----
 
 fn start(phase: Phase) {
-    with_state(|state| {
-        for window in &mut state.windows {
-            window.from = window.now;
-        }
-        state.motion = Some(Motion::new(state.hwnd, phase));
-    });
+    with_state(|state| state.start(phase));
     on_frame();
 }
 
@@ -377,7 +476,14 @@ fn between(from: Rect, to: Rect, t: f32) -> Rect {
 }
 
 impl State {
-    /// Действие — когда стол вырос на весь экран и пора закрывать обзор
+    fn start(&mut self, phase: Phase) {
+        for window in &mut self.windows {
+            window.from = window.now;
+        }
+        self.motion = Some(Motion::new(self.hwnd, phase));
+    }
+
+    /// Returns the action when the desktop has grown to the full screen and it is time to close
     fn on_frame(&mut self) -> Option<Command> {
         let motion = self.motion.as_ref()?;
         let (phase, t) = (motion.phase, motion.progress());
@@ -392,11 +498,11 @@ impl State {
             }
             Phase::Move => {
                 self.zoom = 1.0;
-                let dragged = self.dragged();
+                let (dragged, carried) = (self.dragged(), self.carried.map(|carried| carried.now));
                 for (index, window) in self.windows.iter_mut().enumerate() {
-                    if dragged != Some(index) {
+                    if dragged != Some(index) && carried != Some(window.desktop) {
                         window.now = between(window.from, window.area, t);
-                        window.picture.place(window.now, 1.0);
+                        window.picture.place(window.now, window.opacity);
                     }
                 }
                 self.backdrop.iter().for_each(|backdrop| backdrop.picture.place(backdrop.area, 0.0));
@@ -410,7 +516,7 @@ impl State {
         self.after.take()
     }
 
-    /// Стол `n` на пути между сеткой и всем экраном. Остальные столы тем временем гаснут
+    /// Desktop `n` on its way between the grid and the full screen, while the others fade
     fn place_zoomed(&mut self, n: u32) {
         let (desk, zoom) = (self.desk(n), self.zoom);
         let shrink = desk.w / self.w as f32;
@@ -421,7 +527,8 @@ impl State {
         for window in &mut self.windows {
             let home = window.home.filter(|_| window.desktop == n);
             window.now = home.map_or(window.area, |home| between(home, window.area, zoom));
-            window.picture.place(window.now, if home.is_some() { 1.0 } else { zoom });
+            let visible = if home.is_some() { 1.0 - zoom + zoom * window.opacity } else { zoom * window.opacity };
+            window.picture.place(window.now, visible);
         }
     }
 
@@ -429,7 +536,7 @@ impl State {
         self.after.is_some()
     }
 
-    /// Картинки стола `n` ложатся друг на друга так же, как сами окна; `top` — выше всех
+    /// Pictures of desktop `n` overlap the same way as the windows themselves; `top` is above all
     fn stack_as_on_screen(&mut self, n: u32, order: &[HWND], top: Option<HWND>) {
         for hwnd in order.iter().rev().filter(|hwnd| Some(**hwnd) != top).chain(&top) {
             if let Some(window) = self.windows.iter_mut().find(|window| window.hwnd == *hwnd) {
@@ -442,7 +549,7 @@ impl State {
     }
 }
 
-// ---- Рисование ----
+// ---- Drawing ----
 
 const CENTER: DRAW_TEXT_FORMAT =
     DRAW_TEXT_FORMAT(DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0);
@@ -450,65 +557,102 @@ const LEFT: DRAW_TEXT_FORMAT =
     DRAW_TEXT_FORMAT(DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0);
 
 impl State {
-    fn draw_base(&mut self, names: &[Option<String>]) {
-        let count = names.len() as u32;
+    fn draw_base(&mut self) {
         let (t, s) = (self.theme, self.scale);
-        let strong = Font::new("Segoe UI Semibold", 20.0 * s, 600);
-        let small = Font::new("Segoe UI", 14.0 * s, 400);
         let mut canvas = Canvas::new(self.w, self.h);
         canvas.fill(t.background);
-        for n in 0..=count {
-            let (tile, desk) = (self.tiles[n as usize], self.desk(n));
-            if n == count {
-                let plus = Font::new("Segoe UI", 72.0 * s, 400);
-                canvas.round_frame(desk, 10.0 * s, 2.0 * s, t.control);
-                canvas.text("+", rect(desk.x, desk.y, desk.w, desk.h * 0.86), &plus, t.dim, CENTER);
-                canvas.text("Новый стол", rect(desk.x, desk.y + desk.h * 0.62, desk.w, 30.0 * s), &strong, t.dim, CENTER);
-                continue;
-            }
-            let name = names[n as usize].as_ref().map_or(String::new(), |name| format!(" — {name}"));
-            let color = if n == self.current { t.accent } else { t.text };
-            let header = rect(tile.x + 4.0 * s, tile.y, tile.w - (CAPTION + 12.0) * s, HEADER * s - 4.0 * s);
-            canvas.text(&format!("{}{name}", n + 1), header, &strong, color, LEFT);
-            canvas.round_rect(desk, 10.0 * s, paint::mix(t.background, t.control, 0.6));
+        let count = self.names.len() as u32;
+        for n in (0..count).filter(|n| self.carried.map(|carried| carried.now) != Some(*n)) {
+            self.draw_desktop(&mut canvas, n, (0.0, 0.0));
         }
-        for window in &self.windows {
-            let Rect { x, y, w, .. } = window.area;
-            // посередине и не под крестиком, пока хватает места
-            let caption = CAPTION * s;
-            let side = if w > 5.0 * caption { caption } else { 0.0 };
-            canvas.text(&window.title, rect(x + side, y - caption, w - 2.0 * side, caption), &small, t.text, CENTER);
-        }
+        let desk = self.desk(count);
+        let strong = Font::new("Segoe UI Semibold", 20.0 * s, 600);
+        let plus = Font::new("Segoe UI", 72.0 * s, 400);
+        canvas.round_frame(desk, 10.0 * s, 2.0 * s, t.control);
+        canvas.text("+", rect(desk.x, desk.y, desk.w, desk.h * 0.86), &plus, t.dim, CENTER);
+        let under = rect(desk.x, desk.y + desk.h * 0.62, desk.w, 30.0 * s);
+        canvas.text(tr("New desktop"), under, &strong, t.dim, CENTER);
         self.base = canvas;
     }
 
-    /// Рамки и крестики, которые меняются вслед за мышью и стрелками
+    /// A desktop with its name and the titles of its windows, moved by `offset` from its place
+    fn draw_desktop(&self, canvas: &mut Canvas, n: u32, offset: (f32, f32)) {
+        let (t, s) = (self.theme, self.scale);
+        let moved = |r: Rect| rect(r.x + offset.0, r.y + offset.1, r.w, r.h);
+        self.draw_name(canvas, n, moved(self.name_area(n)));
+        canvas.round_rect(moved(self.desk(n)), 10.0 * s, paint::mix(t.background, t.control, 0.6));
+        let small = Font::new("Segoe UI", 14.0 * s, 400);
+        for window in self.windows.iter().filter(|window| window.desktop == n) {
+            let Rect { x, y, w, .. } = moved(window.area);
+            // in the middle and not under the cross, while there is enough room
+            let caption = CAPTION * s;
+            let side = if w > 5.0 * caption { caption } else { 0.0 };
+            let color = if window.opacity < 1.0 { paint::mix(t.background, t.dim, 0.5) } else { t.text };
+            canvas.text(&window.title, rect(x + side, y - caption, w - 2.0 * side, caption), &small, color, CENTER);
+        }
+    }
+
+    fn draw_name(&self, canvas: &mut Canvas, n: u32, area: Rect) {
+        let (t, s) = (self.theme, self.scale);
+        let strong = Font::new("Segoe UI Semibold", 20.0 * s, 600);
+        let name = self.names[n as usize].as_ref().map_or(String::new(), |name| format!(" — {name}"));
+        let color = if n == self.current { t.accent } else { t.text };
+        let area = rect(area.x + 8.0 * s, area.y, area.w - 8.0 * s, area.h);
+        canvas.text(&format!("{}{name}", n + 1), area, &strong, color, LEFT);
+    }
+
+    /// Frames and crosses that follow the mouse and the arrow keys
     fn draw_frames(&self, canvas: &mut Canvas) {
         let (t, s) = (self.theme, self.scale);
+        self.draw_search(canvas);
         let mut frame = |area: Rect, radius: f32, width: f32, color: Color| {
             canvas.round_frame(area.inset(-width), radius + width, width, color);
         };
         if self.is_desktop(self.current) {
             frame(self.desk(self.current), 10.0 * s, 2.0 * s, t.accent);
         }
+        if let Some(carried) = self.carried {
+            // an empty place waits for the desktop that flies after the mouse
+            frame(self.desk(carried.now), 10.0 * s, 4.0 * s, t.accent);
+            self.draw_desktop(canvas, carried.now, self.carry_offset(carried));
+            return;
+        }
         if let Some(n) = self.selected {
             frame(self.desk(n), 10.0 * s, 4.0 * s, t.text);
+        }
+        if let Some(window) = self.chosen() {
+            frame(window.area, 0.0, 4.0 * s, t.text);
         }
         let dragging = self.dragged().is_some();
         let (window, desktop) = match self.hover {
             Some(Hit::Window(index) | Hit::Close(index)) => (Some(index), Some(self.windows[index].desktop)),
-            Some(Hit::Desktop(n) | Hit::Remove(n)) => (None, Some(n)),
+            Some(Hit::Desktop(n) | Hit::Name(n) | Hit::Remove(n)) => (None, Some(n)),
             None => (None, None),
         };
         match (window, desktop) {
             (Some(index), _) if !dragging => frame(self.windows[index].area, 0.0, 4.0 * s, t.accent),
-            (_, Some(n)) => frame(self.desk(n), 10.0 * s, 4.0 * s, t.accent),
+            (_, Some(n)) if !matches!(self.hover, Some(Hit::Name(_))) => frame(self.desk(n), 10.0 * s, 4.0 * s, t.accent),
             _ => {}
         }
         if dragging {
             return;
         }
         let font = Font::new("Segoe UI", 16.0 * s, 400);
+        if let Some(Hit::Name(n)) = self.hover {
+            let area = self.name_area(n);
+            canvas.round_rect(area, 6.0 * s, t.control);
+            self.draw_name(canvas, n, rect(area.x, area.y, area.w - area.h, area.h));
+            canvas.text("✎", rect(area.x + area.w - area.h, area.y, area.h, area.h), &font, t.text, CENTER);
+        }
+        if let Some(editor) = &self.editor {
+            let (name, field) = (self.name_area(editor.desktop), self.field_area(editor.desktop));
+            canvas.round_rect(name, 0.0, t.background);
+            let strong = Font::new("Segoe UI Semibold", 20.0 * s, 600);
+            let number = rect(name.x + 8.0 * s, name.y, field.x - name.x, name.h);
+            canvas.text(&(editor.desktop + 1).to_string(), number, &strong, t.text, LEFT);
+            canvas.round_rect(field, 6.0 * s, t.control);
+            canvas.round_frame(field, 6.0 * s, 2.0 * s, t.accent);
+        }
         let mut cross = |area: Rect, active: bool| {
             let (back, color) = if active { (RED, WHITE) } else { (t.control, t.text) };
             canvas.round_rect(area, 5.0 * s, back);
@@ -521,45 +665,72 @@ impl State {
             cross(button, self.hover == Some(Hit::Remove(n)));
         }
     }
+
+    fn draw_search(&self, canvas: &mut Canvas) {
+        let (t, s) = (self.theme, self.scale);
+        let area = rect((self.w as f32 - SEARCH.w * s) / 2.0, SEARCH.y * s, SEARCH.w * s, SEARCH.h * s);
+        let font = Font::new("Segoe UI", 18.0 * s, 400);
+        canvas.round_rect(area, 8.0 * s, t.control);
+        if self.query.is_empty() {
+            return canvas.text(tr("Type to find a window"), area, &font, t.dim, CENTER);
+        }
+        let missing = self.found.is_empty();
+        canvas.round_frame(area, 8.0 * s, 2.0 * s, if missing { t.error } else { t.accent });
+        let text = if missing { fill("{} — nothing found", &[&self.query]) } else { self.query.clone() };
+        let area = rect(area.x + 12.0 * s, area.y, area.w - 24.0 * s, area.h);
+        canvas.text(&text, area, &font, t.text, CENTER);
+    }
 }
 
-// ---- Мышь и клавиатура ----
+// ---- Mouse and keyboard ----
 
-/// Что делать, когда состояние уже не занято: действия открывают и закрывают окна
+/// What to do once the state is free again: actions open and close windows
 enum Command {
     Nothing,
-    /// закрыть обзор, ничего не меняя
+    /// close the overview and change nothing
     Cancel,
     Go(u32),
     GoToWindow(HWND, u32),
     Drop(usize, u32),
     Close(HWND),
     Remove(u32),
+    Rename(u32),
+    Reorder(Carried),
 }
 
 impl State {
     fn on_press(&mut self, x: f32, y: f32) {
-        self.press = self.hit(x, y).map(|hit| Press { hit, x, y, dragging: false });
+        self.press = self.hit(x, y).map(|hit| Press { hit, x, y, dragging: false, offset: (0.0, 0.0) });
     }
 
     fn on_move(&mut self, x: f32, y: f32) {
         let limit = DRAG_START * self.scale;
+        let mut started = None;
         if let Some(press) = &mut self.press {
-            if let (Hit::Window(index), false) = (press.hit, press.dragging) {
-                if (x - press.x).abs().max((y - press.y).abs()) >= limit {
-                    press.dragging = true;
-                    self.windows[index].picture.raise();
-                    self.repaint();
-                }
+            press.offset = (x - press.x, y - press.y);
+            if !press.dragging && press.offset.0.abs().max(press.offset.1.abs()) >= limit {
+                press.dragging = true;
+                started = Some(press.hit);
             }
+        }
+        match started {
+            Some(Hit::Window(index)) => {
+                self.windows[index].picture.raise();
+                self.repaint();
+            }
+            Some(Hit::Desktop(n) | Hit::Name(n)) if self.is_desktop(n) => self.pick_up(n),
+            _ => {}
+        }
+        if let Some(carried) = self.carried {
+            return self.carry(carried, self.tile_at(x, y));
         }
         let mut hover = self.hit(x, y);
         if let (Some(index), Some(press)) = (self.dragged(), &self.press) {
             let window = &mut self.windows[index];
             let Rect { x: left, y: top, w, h } = window.area;
-            window.now = rect(left + x - press.x, top + y - press.y, w, h);
+            window.now = rect(left + press.offset.0, top + press.offset.1, w, h);
             window.picture.place(window.now, 1.0);
-            // под окном важен только стол, куда оно попадёт
+            // under a window only the desktop matters, the one it will get to
             hover = self.tile_at(x, y).map(Hit::Desktop);
         }
         if hover != self.hover {
@@ -568,9 +739,46 @@ impl State {
         }
     }
 
+    fn pick_up(&mut self, n: u32) {
+        self.carried = Some(Carried { now: n, from: n });
+        self.hover = None;
+        for window in self.windows.iter_mut().rev().filter(|window| window.desktop == n) {
+            window.picture.raise();
+        }
+        self.draw_base();
+    }
+
+    /// From the place the desktop would take to where it is now, right under the mouse
+    fn carry_offset(&self, carried: Carried) -> (f32, f32) {
+        let (place, home) = (self.tiles[carried.now as usize], self.tiles[carried.from as usize]);
+        let (dx, dy) = self.press.as_ref().map_or((0.0, 0.0), |press| press.offset);
+        (home.x - place.x + dx, home.y - place.y + dy)
+    }
+
+    /// The desktop follows the mouse, the others make room for it
+    fn carry(&mut self, mut carried: Carried, over: Option<u32>) {
+        if let Some(n) = over.filter(|n| *n != carried.now && self.is_desktop(*n)) {
+            self.shift(carried.now, n);
+            carried.now = n;
+            self.carried = Some(carried);
+            self.arrange();
+            self.start(Phase::Move);
+        }
+        let (dx, dy) = self.carry_offset(carried);
+        for window in self.windows.iter_mut().filter(|window| window.desktop == carried.now) {
+            let Rect { x, y, w, h } = window.area;
+            window.now = rect(x + dx, y + dy, w, h);
+            window.picture.place(window.now, window.opacity);
+        }
+        self.repaint();
+    }
+
     fn on_release(&mut self, x: f32, y: f32) -> Command {
         let released = self.hit(x, y);
         let Some(press) = self.press.take() else { return Command::Nothing };
+        if let Some(carried) = self.carried.take() {
+            return Command::Reorder(carried);
+        }
         match press.hit {
             Hit::Window(index) if press.dragging => {
                 self.hover = released;
@@ -583,11 +791,12 @@ impl State {
             Hit::Window(index) => Command::GoToWindow(self.windows[index].hwnd, self.windows[index].desktop),
             Hit::Close(index) => Command::Close(self.windows[index].hwnd),
             Hit::Desktop(n) => Command::Go(n),
+            Hit::Name(n) => Command::Rename(n),
             Hit::Remove(n) => Command::Remove(n),
         }
     }
 
-    /// Колёсико закрывает окно, как вкладку в браузере
+    /// The middle button closes a window, like a tab in a browser
     fn on_middle(&mut self, x: f32, y: f32) -> Command {
         match self.hit(x, y) {
             Some(Hit::Window(index) | Hit::Close(index)) => Command::Close(self.windows[index].hwnd),
@@ -596,6 +805,9 @@ impl State {
     }
 
     fn on_key(&mut self, key: VIRTUAL_KEY) -> Command {
+        if !self.query.is_empty() {
+            return self.on_search_key(key);
+        }
         let count = self.tiles.len() as i32;
         let cols = self.tiles.iter().take_while(|tile| tile.y == self.tiles[0].y).count() as i32;
         let from = self.selected.unwrap_or(self.current);
@@ -604,12 +816,10 @@ impl State {
             VK_RIGHT => 1,
             VK_UP => -cols,
             VK_DOWN => cols,
-            VK_RETURN | VK_SPACE => return Command::Go(from),
+            VK_RETURN => return Command::Go(from),
             VK_ESCAPE => return Command::Cancel,
             VK_DELETE => return self.selected.map_or(Command::Nothing, Command::Remove),
-            VIRTUAL_KEY(digit @ 0x31..=0x39) if (digit as i32) - 0x31 < count - 1 => {
-                return Command::Go(digit as u32 - 0x31)
-            }
+            VK_F2 if self.is_desktop(from) => return Command::Rename(from),
             _ => return Command::Nothing,
         };
         let to = from as i32 + step;
@@ -620,16 +830,66 @@ impl State {
         Command::Nothing
     }
 
-    /// Убрать из списка закрывшиеся окна
+    fn on_search_key(&mut self, key: VIRTUAL_KEY) -> Command {
+        let count = self.found.len().max(1);
+        match key {
+            VK_RETURN => {
+                return self.chosen().map_or(Command::Nothing, |window| Command::GoToWindow(window.hwnd, window.desktop))
+            }
+            VK_RIGHT | VK_DOWN | VK_TAB => self.choice = (self.choice + 1) % count,
+            VK_LEFT | VK_UP => self.choice = (self.choice + count - 1) % count,
+            VK_BACK => {
+                self.query.pop();
+                self.on_query();
+            }
+            VK_ESCAPE => {
+                self.query.clear();
+                self.on_query();
+            }
+            _ => {}
+        }
+        self.repaint();
+        Command::Nothing
+    }
+
+    /// Letters look for a window. A digit or a space goes to a desktop, unless it continues a word
+    fn on_char(&mut self, letter: char) -> Command {
+        if letter.is_control() || self.is_leaving() {
+            return Command::Nothing;
+        }
+        if self.query.is_empty() {
+            match letter {
+                ' ' => return Command::Go(self.selected.unwrap_or(self.current)),
+                '1'..='9' if self.is_desktop(letter as u32 - '1' as u32) => {
+                    return Command::Go(letter as u32 - '1' as u32)
+                }
+                _ => {}
+            }
+        }
+        self.query.push(letter);
+        self.on_query();
+        Command::Nothing
+    }
+
+    fn on_query(&mut self) {
+        (self.choice, self.selected) = (0, None);
+        self.search();
+        // a running animation will do it in the next frame
+        if self.motion.is_none() {
+            self.windows.iter().for_each(|window| window.picture.place(window.now, window.opacity));
+        }
+    }
+
+    /// Drop the windows that have closed from the list
     fn forget_closed(&mut self) -> bool {
-        if self.dragged().is_some() || self.is_leaving() {
+        if self.dragged().is_some() || self.carried.is_some() || self.is_leaving() {
             return false;
         }
         let before = self.windows.len();
         self.windows.retain(|window| unsafe { IsWindowVisible(window.hwnd) }.as_bool());
         let changed = self.windows.len() != before;
         if changed {
-            // номера окон сдвинулись
+            // numbers of the windows have shifted
             self.press = None;
             self.hover = None;
         }
@@ -656,7 +916,7 @@ fn execute(command: Command) {
             let Some((hwnd, from)) = window else { return };
             if n != from && desktops::move_to(hwnd, n) {
                 with_state(|state| {
-                    // на новом столе окно встаёт первым
+                    // on the new desktop the window comes first
                     let mut window = state.windows.remove(index);
                     window.desktop = n;
                     state.windows.insert(0, window);
@@ -666,16 +926,81 @@ fn execute(command: Command) {
             rearrange();
         }
         Command::Close(hwnd) => {
-            // программа может спросить, сохранить ли файл, поэтому ждём, пока окно исчезнет само
+            // the program may ask whether to save a file, so wait until the window disappears by itself
             if unsafe { PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_err() {
-                overlay::show_message(desktops::REFUSED);
+                overlay::show_message(desktops::refused());
             }
         }
         Command::Remove(n) => remove(n),
+        Command::Rename(n) => start_rename(n),
+        Command::Reorder(Carried { now, from }) => {
+            if now != from && !desktops::move_desktop(from, now) {
+                with_state(|state| state.shift(now, from));
+                overlay::show_message(tr("Windows does not allow moving desktops"));
+            }
+            rearrange();
+        }
     }
 }
 
-/// Плавно вырастить стол `n` на весь экран и закрыть обзор
+// ---- Name of a desktop ----
+
+fn start_rename(n: u32) {
+    let Some((hwnd, name, area, scale, theme)) = with_state(|state| {
+        let name = state.names[n as usize].clone().unwrap_or_default();
+        (state.hwnd, name, state.field_area(n), state.scale, state.theme)
+    }) else {
+        return;
+    };
+    let height = 27.0 * scale;
+    let text = rect(area.x + 10.0 * scale, area.y + (area.h - height) / 2.0, area.w - 20.0 * scale, height);
+    let field = Field::new(hwnd, &name, text, Font::new("Segoe UI Semibold", 20.0 * scale, 600), theme);
+    let edit = field.edit;
+    with_state(|state| {
+        state.editor = Some(Editor { field, desktop: n });
+        state.hover = None;
+        state.repaint();
+    });
+    let _ = unsafe { SetFocus(edit) };
+}
+
+fn finish_rename(save: bool) {
+    let Some((hwnd, editor)) = with_state(|state| state.editor.take().map(|editor| (state.hwnd, editor))).flatten()
+    else {
+        return;
+    };
+    let (n, name) = (editor.desktop, editor.field.text());
+    drop(editor);
+    unsafe {
+        if GetForegroundWindow() == hwnd {
+            let _ = SetFocus(hwnd);
+        }
+    }
+    if save {
+        desktops::rename(n, &name);
+        lay_out();
+    }
+    with_state(|state| state.repaint());
+}
+
+/// Enter and Esc while a name is being edited
+pub fn is_dialog_message(msg: &MSG) -> bool {
+    let ours = STATE.with_borrow(|state| {
+        let editor = state.as_ref().and_then(|state| state.editor.as_ref());
+        editor.is_some_and(|editor| editor.field.edit == msg.hwnd)
+    });
+    if !ours || msg.message != WM_KEYDOWN {
+        return false;
+    }
+    match VIRTUAL_KEY(msg.wParam.0 as u16) {
+        VK_RETURN => finish_rename(true),
+        VK_ESCAPE => finish_rename(false),
+        _ => return false,
+    }
+    true
+}
+
+/// Smoothly grow desktop `n` to the full screen and close the overview
 fn leave(n: u32, top: Option<HWND>, command: Command) {
     let order = top_windows();
     with_state(|state| {
@@ -689,7 +1014,7 @@ fn leave(n: u32, top: Option<HWND>, command: Command) {
 
 fn finish(command: Command) {
     match command {
-        // сначала переход: обзор исчезнет вместе со старым столом, без мелькания
+        // go first: the overview disappears with the old desktop, without a flash
         Command::Go(n) if n < desktops::count() => desktops::go_to(n),
         Command::Go(_) => desktops::run(crate::hotkeys::Action::Create),
         Command::GoToWindow(hwnd, n) => desktops::go_to_window(hwnd, n),
@@ -716,7 +1041,7 @@ fn remove(n: u32) {
     }
     if was_current {
         if desktops::is_cloaked(hwnd) {
-            // обзор остался на удалённом столе
+            // the overview has stayed on the removed desktop
             close();
             open(desktops::known_current().unwrap_or(0), false);
             return;
@@ -751,6 +1076,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_ERASEBKGND => return LRESULT(1),
         WM_LBUTTONDOWN => {
             let (x, y) = point();
+            finish_rename(true);
             with_state(|state| state.on_press(x, y));
             SetCapture(hwnd);
         }
@@ -758,7 +1084,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let (x, y) = point();
             let lost = wp.0 as u32 & MK_LBUTTON == 0;
             if lost {
-                cancel_drag(); // кнопку отпустили там, где мы этого не видели
+                cancel_drag(); // the button was released where we could not see it
             }
             with_state(|state| {
                 if !state.is_leaving() {
@@ -793,17 +1119,36 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_CAPTURECHANGED => cancel_drag(),
         WM_KEYDOWN => {
-            let command = with_state(|state| state.on_key(VIRTUAL_KEY(wp.0 as u16)));
+            let key = VIRTUAL_KEY(wp.0 as u16);
+            if with_state(|state| state.dragged().is_some() || state.carried.is_some()) == Some(true) {
+                if key == VK_ESCAPE {
+                    cancel_drag();
+                }
+                return LRESULT(0);
+            }
+            let command = with_state(|state| state.on_key(key));
             execute(command.unwrap_or(Command::Nothing));
+        }
+        WM_CHAR => {
+            let letter = char::from_u32(wp.0 as u32).unwrap_or('\0');
+            let command = with_state(|state| state.on_char(letter));
+            execute(command.unwrap_or(Command::Nothing));
+        }
+        WM_CTLCOLOREDIT => {
+            return STATE.with_borrow(|state| {
+                let editor = state.as_ref().and_then(|state| state.editor.as_ref());
+                editor.map_or(LRESULT(0), |editor| editor.field.colors(wp))
+            })
         }
         WM_TIMER => {
             if with_state(State::forget_closed) == Some(true) {
                 rearrange();
             }
         }
-        // ушли в другое окно
+        // another window became active
         WM_ACTIVATE if wp.0 as u32 & 0xFFFF == WA_INACTIVE => {
             if with_state(|state| state.removing) != Some(true) {
+                finish_rename(true);
                 close();
             }
         }
@@ -813,12 +1158,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     LRESULT(0)
 }
 
-/// Вернуть перетаскиваемое окно на место
+/// Put the dragged window or desktop back
 fn cancel_drag() {
     let dragged = with_state(|state| {
-        let dragged = state.dragged().is_some();
+        let window = state.dragged().is_some();
         state.press = None;
-        dragged
+        let Some(Carried { now, from }) = state.carried.take() else { return window };
+        state.shift(now, from);
+        state.arrange();
+        true
     });
     if dragged == Some(true) {
         start(Phase::Move);

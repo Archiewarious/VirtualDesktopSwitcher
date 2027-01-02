@@ -1,4 +1,4 @@
-//! Плавное движение: сколько прошло и когда рисовать следующий кадр.
+//! Smooth motion: how much time has passed and when to draw the next frame.
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -7,16 +7,16 @@ use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Окну обзора: пора рисовать кадр
+/// To the overview window: time to draw a frame
 pub const WM_FRAME: u32 = WM_APP;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
-    /// стол сжимается со всего экрана на своё место в сетке
+    /// the desktop shrinks from the full screen to its place in the grid
     Open(u32),
-    /// стол вырастает из сетки на весь экран
+    /// the desktop grows from the grid to the full screen
     Leave(u32),
-    /// окна переезжают внутри сетки
+    /// windows move inside the grid
     Move,
 }
 
@@ -37,7 +37,7 @@ impl Motion {
         let running = Arc::new(AtomicBool::new(length > 0));
         let (flag, target) = (running.clone(), hwnd.0 as isize);
         if length > 0 {
-            // кадры идут в такт с экраном, а главный поток между ними свободен для клавиш
+            // frames keep pace with the screen, and between them the main thread is free for keys
             std::thread::spawn(move || unsafe {
                 while flag.load(Ordering::Relaxed) {
                     if DwmFlush().is_err() {
@@ -50,7 +50,7 @@ impl Motion {
         Motion { phase, start: Instant::now(), length: Duration::from_millis(length), running }
     }
 
-    /// От 0 до 1: быстро в начале, мягко в конце
+    /// From 0 to 1: fast at the start, soft at the end
     pub fn progress(&self) -> f32 {
         if self.length.is_zero() {
             return 1.0;
@@ -66,7 +66,7 @@ impl Drop for Motion {
     }
 }
 
-/// «Эффекты анимации» в настройках Windows
+/// “Animation effects” in Windows settings
 fn is_wanted() -> bool {
     let mut on = BOOL::from(true);
     let out = &mut on as *mut BOOL as *mut c_void;

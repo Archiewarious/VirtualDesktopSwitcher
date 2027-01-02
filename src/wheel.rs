@@ -1,7 +1,7 @@
-//! Колесо мыши над панелью задач листает столы.
+//! The mouse wheel over the taskbar switches desktops.
 //!
-//! Мышиный хук видит каждое движение мыши, поэтому он живёт в отдельном потоке с высоким
-//! приоритетом и запускается, только когда настройка включена.
+//! A mouse hook sees every movement of the mouse, so it lives in a separate thread with a high
+//! priority and runs only when the setting is on.
 use crate::hotkeys::{self, Action};
 use crate::win::{instance, main_window};
 use crate::{config, desktops, WM_WHEEL};
@@ -21,11 +21,11 @@ const NOTCH: i32 = 120;
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 thread_local! {
     static THREAD: Cell<Option<u32>> = const { Cell::new(None) };
-    /// недокрученный остаток: тачпад присылает колесо мелкими долями
+    /// the remainder of a turn: a touchpad sends the wheel in small portions
     static REST: Cell<i32> = const { Cell::new(0) };
 }
 
-/// Запустить или остановить по текущим настройкам
+/// Start or stop according to the current settings
 pub fn apply() {
     let wanted = config::get().wheel && !hotkeys::is_paused();
     match THREAD.get() {
@@ -48,7 +48,7 @@ fn start() -> Option<u32> {
             return;
         };
         let mut msg = MSG::default();
-        // создаёт очередь сообщений до того, как главный поток узнает id
+        // creates the message queue before the main thread learns the id
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
         let _ = ready.send(Some(GetCurrentThreadId()));
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
@@ -60,7 +60,7 @@ fn start() -> Option<u32> {
 unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && wp.0 as u32 == WM_MOUSEWHEEL {
         let event = &*(lp.0 as *const MSLLHOOKSTRUCT);
-        // колесо с Ctrl, Alt или Win — это чужие команды, например лупа
+        // the wheel with Ctrl, Alt or Win belongs to other commands, for example the magnifier
         if hotkeys::held_mods() == 0 && is_over_taskbar(event.pt) {
             let delta = (event.mouseData >> 16) as i16;
             let target = HWND(TARGET.load(Relaxed) as *mut c_void);
@@ -71,7 +71,7 @@ unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
     CallNextHookEx(None, code, wp, lp)
 }
 
-/// Панель задач без области значков: там колесо уже меняет громкость
+/// The taskbar without the tray icons: there the wheel already changes the volume
 unsafe fn is_over_taskbar(point: POINT) -> bool {
     let root = GetAncestor(WindowFromPoint(point), GA_ROOT);
     let mut class = [0u16; 32];

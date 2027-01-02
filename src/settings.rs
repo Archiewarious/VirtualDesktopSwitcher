@@ -1,13 +1,14 @@
-//! Окно настроек. Изменения применяются и сохраняются сразу.
+//! Settings window. Changes are applied and saved at once.
 //!
-//! Каждый переключатель и поле — отдельное дочернее окно: работают Tab, стрелки и пробел,
-//! а экранная лупа видит, где фокус.
+//! Every switch and field is a separate child window: Tab, arrows and Space work, and a screen
+//! magnifier can see where the focus is.
 use crate::config::{self, Config, Hotkey, ThemeChoice, DEFAULT};
 use crate::hotkeys::{self, key_index, Action, ALT, CTRL, MASK_KEY, MODS_ONLY, SHIFT, WIN};
+use crate::lang::{fill, tr, Language};
 use crate::menu::{self, Entry};
 use crate::paint::{mix, paint_window, rect, Canvas, Color, Font, Rect, Theme};
 use crate::win::{create_window, main_window, message_box, place_on_screen, register_class, use_dark_title};
-use crate::{autostart, desktops, install, overlay, rules, wheel, APP_NAME};
+use crate::{autostart, desktops, install, overlay, rules, tray, wheel, APP_NAME};
 use std::cell::{Cell, RefCell};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -16,7 +17,7 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-// ---- Что показывает окно ----
+// ---- What the window shows ----
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
@@ -30,25 +31,26 @@ enum Page {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Item {
-    // три сочетания с цифрой
+    // three combinations with a digit
     Switch,
     Move,
     Follow,
-    /// сочетание с одной клавишей
+    /// a combination with a single key
     Key(Action),
     Show,
     Size,
     Theme,
+    Language,
     Autostart,
     Wrap,
     Wheel,
     CreateMissing,
     Remember,
     Open(Page),
-    /// правило для программы, номер в общем списке
+    /// rule for a program, its number in the whole list
     Rule(usize),
     NextRules,
-    // кнопки внизу
+    // buttons at the bottom
     Turn,
     Reset,
     AddRule,
@@ -64,53 +66,54 @@ fn row(item: Item, title: &str, hint: &str) -> Row {
     Row { item, title: title.to_string(), hint: hint.to_string() }
 }
 
-/// Больше правил на экран не помещается, остальные — за кнопкой «Дальше»
+/// No more rules fit on the screen, the rest are behind the “Next” button
 const RULES_ON_PAGE: usize = 5;
 
-/// Главное — сразу, редкое — за кнопкой «Ещё настройки». Название стола, время показа
-/// и номер на значке меняются только в settings.ini
+/// The main things at once, the rare ones behind “More settings”. The desktop name, the time on
+/// screen and the number on the icon are changed only in settings.ini
 fn rows(page: Page, first_rule: usize) -> Vec<Row> {
     match page {
         Page::Main => vec![
-            row(Item::Switch, "Перейти на стол", ""),
-            row(Item::Move, "Отправить окно на стол", "Цифра текущего стола вернёт окно"),
-            row(Item::Follow, "Перейти вместе с окном", ""),
-            row(Item::Show, "Номер стола на экране", ""),
-            row(Item::Autostart, "Запускать вместе с Windows", ""),
+            row(Item::Switch, tr("Go to desktop"), ""),
+            row(Item::Move, tr("Send window to desktop"), tr("The current desktop number brings it back")),
+            row(Item::Follow, tr("Go there with the window"), ""),
+            row(Item::Show, tr("Desktop number on screen"), ""),
+            row(Item::Autostart, tr("Start with Windows"), ""),
         ],
         Page::More => vec![
-            row(Item::Open(Page::Browse), "Листать столы", "Обзор, предыдущий, соседние, колесо мыши"),
-            row(Item::Open(Page::Edit), "Изменить столы", "Создать, назвать, сдвинуть, удалить"),
-            row(Item::Open(Page::Windows), "Окна", "На соседний стол, на все столы, поверх всех"),
-            row(Item::Open(Page::Programs), "Программы", "Какая на каком столе открывается"),
-            row(Item::Size, "Размер номера", ""),
-            row(Item::Theme, "Оформление", ""),
+            row(Item::Open(Page::Browse), tr("Browse desktops"), tr("Overview, previous, neighbors, mouse wheel")),
+            row(Item::Open(Page::Edit), tr("Edit desktops"), tr("Create, rename, move, remove")),
+            row(Item::Open(Page::Windows), tr("Windows"), tr("To the next desktop, to all desktops, on top")),
+            row(Item::Open(Page::Programs), tr("Programs"), tr("Which desktop each one opens on")),
+            row(Item::Size, tr("Size of the number"), ""),
+            row(Item::Theme, tr("Theme"), ""),
+            row(Item::Language, tr("Language"), ""),
         ],
         Page::Browse => vec![
-            row(Item::Key(Action::Overview), "Обзор столов", "Все столы и окна на одном экране"),
-            row(Item::Key(Action::Previous), "Предыдущий стол", ""),
-            row(Item::Key(Action::Left), "Стол слева", ""),
-            row(Item::Key(Action::Right), "Стол справа", ""),
-            row(Item::Wrap, "Листать по кругу", "После последнего стола — первый"),
-            row(Item::Wheel, "Листать колесом мыши", "Когда курсор на панели задач"),
+            row(Item::Key(Action::Overview), tr("Desktop overview"), tr("All desktops and windows on one screen")),
+            row(Item::Key(Action::Previous), tr("Previous desktop"), ""),
+            row(Item::Key(Action::Left), tr("Desktop to the left"), ""),
+            row(Item::Key(Action::Right), tr("Desktop to the right"), ""),
+            row(Item::Wrap, tr("Go around in a circle"), tr("The first desktop comes after the last")),
+            row(Item::Wheel, tr("Switch with the mouse wheel"), tr("When the pointer is over the taskbar")),
         ],
         Page::Edit => {
             let keys = hotkeys::describe_mods(config::get().switch_mods);
             vec![
-                row(Item::Key(Action::Create), "Новый стол", ""),
-                row(Item::Key(Action::Rename), "Назвать этот стол", ""),
-                row(Item::Key(Action::ShiftLeft), "Сдвинуть стол влево", ""),
-                row(Item::Key(Action::ShiftRight), "Сдвинуть стол вправо", ""),
-                row(Item::Key(Action::Remove), "Удалить этот стол", "Окна перейдут на соседний"),
-                row(Item::CreateMissing, "Создавать недостающие", &format!("{keys}7 создаст столы до седьмого")),
+                row(Item::Key(Action::Create), tr("New desktop"), ""),
+                row(Item::Key(Action::Rename), tr("Rename this desktop"), ""),
+                row(Item::Key(Action::ShiftLeft), tr("Move desktop left"), ""),
+                row(Item::Key(Action::ShiftRight), tr("Move desktop right"), ""),
+                row(Item::Key(Action::Remove), tr("Remove this desktop"), tr("Its windows go to the next one")),
+                row(Item::CreateMissing, tr("Create missing desktops"), &fill("{}7 creates desktops up to the seventh", &[&keys])),
             ]
         }
         Page::Windows => vec![
-            row(Item::Key(Action::WindowLeft), "С окном на стол слева", ""),
-            row(Item::Key(Action::WindowRight), "С окном на стол справа", ""),
-            row(Item::Key(Action::Pin), "Окно на всех столах", "Ещё раз — вернуть как было"),
-            row(Item::Key(Action::PinApp), "Программа на всех столах", "Все её окна, и новые тоже"),
-            row(Item::Key(Action::OnTop), "Окно поверх всех", "Ещё раз — вернуть как было"),
+            row(Item::Key(Action::WindowLeft), tr("With the window to the left"), ""),
+            row(Item::Key(Action::WindowRight), tr("With the window to the right"), ""),
+            row(Item::Key(Action::Pin), tr("Window on all desktops"), tr("Press again to undo")),
+            row(Item::Key(Action::PinApp), tr("Program on all desktops"), tr("All its windows, new ones too")),
+            row(Item::Key(Action::OnTop), tr("Window on top of others"), tr("Press again to undo")),
         ],
         Page::Programs => {
             let rules = config::rules();
@@ -118,11 +121,11 @@ fn rows(page: Page, first_rule: usize) -> Vec<Row> {
             let shown = if fits { RULES_ON_PAGE } else { RULES_ON_PAGE - 1 };
             let page = rules.iter().enumerate().skip(first_rule).take(shown);
             let mut list =
-                vec![row(Item::Remember, "Запоминать, где стоят окна", "После перезагрузки вернутся на свои столы")];
+                vec![row(Item::Remember, tr("Remember where windows are"), tr("After a restart they return to their desktops"))];
             list.extend(page.map(|(n, rule)| row(Item::Rule(n), &rule.name, "")));
             if !fits {
                 let (from, to) = (first_rule + 1, first_rule + list.len() - 1);
-                list.push(row(Item::NextRules, &format!("Показаны {from}–{to} из {}", rules.len()), ""));
+                list.push(row(Item::NextRules, &fill("Shown {}–{} of {}", &[&from, &to, &rules.len()]), ""));
             }
             list
         }
@@ -131,29 +134,30 @@ fn rows(page: Page, first_rule: usize) -> Vec<Row> {
 
 fn page_title(page: Page) -> &'static str {
     match page {
-        Page::Main => "Настройки",
-        Page::More => "Ещё настройки",
-        Page::Browse => "Листать столы",
-        Page::Edit => "Изменить столы",
-        Page::Windows => "Окна",
-        Page::Programs => "Программы",
+        Page::Main => tr("Settings"),
+        Page::More => tr("More settings"),
+        Page::Browse => tr("Browse desktops"),
+        Page::Edit => tr("Edit desktops"),
+        Page::Windows => tr("Windows"),
+        Page::Programs => tr("Programs"),
     }
 }
 
 enum Kind {
     Toggle,
-    Choice(&'static [(&'static str, u32)]),
+    Choice([(&'static str, u32); 3]),
     Keys,
     Button,
-    /// вся строка — переход на другой экран
+    /// the whole row leads to another page
     Link,
 }
 
 fn kind(item: Item) -> Kind {
     match item {
-        Item::Show => Kind::Choice(&[("Нет", 0), ("В центре", 1), ("У курсора", 2)]),
-        Item::Size => Kind::Choice(&[("Обычный", 100), ("Крупный", 150), ("Огромный", 200)]),
-        Item::Theme => Kind::Choice(&[("Авто", 0), ("Тёмное", 1), ("Светлое", 2)]),
+        Item::Show => Kind::Choice([(tr("Off"), 0), (tr("Center"), 1), (tr("At pointer"), 2)]),
+        Item::Size => Kind::Choice([(tr("Normal"), 100), (tr("Large"), 150), (tr("Huge"), 200)]),
+        Item::Theme => Kind::Choice([(tr("Auto"), 0), (tr("Dark"), 1), (tr("Light"), 2)]),
+        Item::Language => Kind::Choice([(tr("Auto"), 0), ("English", 1), ("Русский", 2)]),
         Item::Autostart | Item::CreateMissing | Item::Wrap | Item::Wheel | Item::Remember => Kind::Toggle,
         Item::Switch | Item::Move | Item::Follow | Item::Key(_) => Kind::Keys,
         Item::Open(_) => Kind::Link,
@@ -161,7 +165,7 @@ fn kind(item: Item) -> Kind {
     }
 }
 
-/// Сочетание из настройки. У «цифровых» действий key = 0: клавиша там любая из 1–9
+/// The combination from the settings. Actions with digits have key = 0: any key of 1–9 fits
 fn hotkey(c: &Config, item: Item) -> Hotkey {
     let digits = |mods| Hotkey { mods, key: 0 };
     match item {
@@ -177,20 +181,20 @@ fn is_digits(item: Item) -> bool {
     matches!(item, Item::Switch | Item::Move | Item::Follow)
 }
 
-/// Записать нажатое сочетание в настройки или объяснить, почему нельзя
+/// Write the pressed combination to the settings or explain why it is not possible
 fn with_hotkey(mut c: Config, item: Item, pressed: Hotkey) -> Result<Config, &'static str> {
     let Hotkey { mods, key } = pressed;
     if is_digits(item) {
         if !('1' as u32..='9' as u32).contains(&key) || mods == 0 {
-            return Err("Нужны Ctrl, Alt или Shift и цифра 1–9");
+            return Err(tr("Needs Ctrl, Alt or Shift and a digit 1–9"));
         }
     } else if key == MODS_ONLY {
-        // Alt + Shift и Ctrl + Shift переключают язык
+        // Alt + Shift and Ctrl + Shift switch the keyboard layout
         if mods.count_ones() < 2 || mods & (SHIFT | WIN) == SHIFT {
-            return Err("Добавьте ещё одну клавишу");
+            return Err(tr("Add one more key"));
         }
     } else if key != 0 && mods & (CTRL | ALT | WIN) == 0 && !is_safe_alone(key) {
-        return Err("Добавьте Ctrl или Alt");
+        return Err(tr("Add Ctrl or Alt"));
     }
     match item {
         Item::Switch => c.switch_mods = mods,
@@ -200,17 +204,17 @@ fn with_hotkey(mut c: Config, item: Item, pressed: Hotkey) -> Result<Config, &'s
         _ => {}
     }
     if hotkeys::has_conflict(&c) {
-        return Err("Уже занято другим действием");
+        return Err(tr("Already used by another action"));
     }
     Ok(c)
 }
 
-/// F1–F24, мультимедийные клавиши и Pause можно назначать без модификаторов
+/// F1–F24, media keys and Pause can be assigned without modifiers
 fn is_safe_alone(key: u32) -> bool {
     (0x70..=0x87).contains(&key) || (0xA6..=0xB7).contains(&key) || key == VK_PAUSE.0 as u32
 }
 
-// ---- Состояние окна ----
+// ---- State of the window ----
 
 struct Fonts {
     text: Font,
@@ -219,7 +223,7 @@ struct Fonts {
     arrow: Font,
 }
 
-/// Пояснение под строкой: что нажать или почему не вышло
+/// A note under a row: what to press or what went wrong
 #[derive(Clone, Copy)]
 struct Note {
     item: Item,
@@ -241,12 +245,12 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
-    /// поле, которое сейчас ждёт сочетание клавиш
+    /// the field that waits for a combination now
     static CAPTURING: Cell<Option<Item>> = const { Cell::new(None) };
-    /// модификаторы, зажатые во время ввода
+    /// modifiers held down while it waits
     static CHORD: Cell<u32> = const { Cell::new(0) };
     static HOVER: Cell<Option<HWND>> = const { Cell::new(None) };
-    /// окном управляют с клавиатуры: рамка вокруг элемента с фокусом нужна только тогда
+    /// the window is used from the keyboard: only then the focused control needs a frame
     static KEYBOARD: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -263,7 +267,7 @@ fn fonts(scale: f32) -> Fonts {
     }
 }
 
-/// Клавиатура в окне: Tab, Enter, Esc
+/// Keyboard in the window: Tab, Enter, Esc
 pub fn is_dialog_message(msg: &MSG) -> bool {
     let Some(hwnd) = window() else { return false };
     let moves = [VK_TAB, VK_SPACE, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN];
@@ -273,26 +277,26 @@ pub fn is_dialog_message(msg: &MSG) -> bool {
     unsafe { IsDialogMessageW(hwnd, msg).as_bool() }
 }
 
-// ---- Размеры для масштаба 100% ----
+// ---- Sizes at 100% scale ----
 
 const WIDTH: f32 = 580.0;
 const MARGIN: f32 = 28.0;
 const TOP: f32 = 14.0;
-/// Высота одна для обеих страниц: окно не прыгает, а «Ещё настройки» и «Назад» — на одном месте
+/// The same height for all pages: the window does not jump, and “More settings” and “Back” share a place
 const ROWS_HEIGHT: f32 = 350.0;
 const FOOTER: f32 = 80.0;
 const HEIGHT: f32 = TOP + ROWS_HEIGHT + FOOTER;
-/// Запас вокруг элемента под рамку фокуса
+/// Room around a control for the focus frame
 const RING: f32 = 3.0;
 
 fn row_height(rows: usize) -> f32 {
     ROWS_HEIGHT / rows.max(5) as f32
 }
 
-/// Строка-ссылка шире остальных: подсветка выступает за текст на столько с каждой стороны
+/// A link row is wider than the others: its highlight sticks out by this much on each side
 const LINK_PADDING: f32 = 12.0;
 
-/// Вместе с запасом под рамку фокуса
+/// Together with the room for the focus frame
 fn control_size(item: Item, row_height: f32) -> (f32, f32) {
     let (w, h) = match kind(item) {
         Kind::Toggle => (46.0, 24.0),
@@ -304,16 +308,16 @@ fn control_size(item: Item, row_height: f32) -> (f32, f32) {
     (w + 2.0 * RING, h + 2.0 * RING)
 }
 
-// ---- Открыть, закрыть, обновить ----
+// ---- Open, close, refresh ----
 
 const WINDOW_CLASS: PCWSTR = w!("VirtualDesktopSwitcherSettings");
 const CONTROL_CLASS: PCWSTR = w!("VirtualDesktopSwitcherControl");
-// без кнопки «Свернуть»: окна нет на панели задач, и сворачивать его некуда
+// without “Minimize”: the window is not on the taskbar, so there is nowhere to minimize it
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_CAPTION.0 | WS_SYSMENU.0);
 
 pub fn show_window() {
     match window() {
-        // осталось на другом столе — открыть заново на этом
+        // it has stayed on another desktop, open it again on this one
         Some(hwnd) if desktops::is_cloaked(hwnd) => close_window(),
         Some(hwnd) => {
             let _ = unsafe { SetForegroundWindow(hwnd) };
@@ -354,10 +358,10 @@ fn theme_title_bar() {
     });
 }
 
-/// Номер левой нижней кнопки; у строк номера идут с нуля
+/// Number of the bottom left button; numbers of the rows start from zero
 const TURN_ID: usize = 100;
 
-/// Создать элементы текущей страницы заново
+/// Create the controls of the current page again
 fn build_controls() {
     let Some((parent, scale, page, first_rule, old)) = STATE.with_borrow_mut(|state| {
         let state = state.as_mut()?;
@@ -365,9 +369,7 @@ fn build_controls() {
     }) else {
         return;
     };
-    let title = format!("{} — {APP_NAME}", page_title(page));
-    let _ = unsafe { SetWindowTextW(parent, &HSTRING::from(title)) };
-    // кнопка перехода остаётся той же, чтобы не терять фокус
+    // the page button stays the same, so that the focus is not lost
     let turn = old.iter().find(|(item, _)| *item == Item::Turn).copied();
     for (item, hwnd) in old {
         if item != Item::Turn {
@@ -400,7 +402,7 @@ fn build_controls() {
             let (w, h) = control_size(item, height);
             let place = (px(x), px(y), px(w), px(h));
             if let (Item::Turn, Some((_, hwnd))) = (item, turn) {
-                // в самый низ: порядок окон — это порядок перехода по Tab
+                // to the very bottom: the order of windows is the order of Tab
                 let _ = unsafe { SetWindowPos(hwnd, HWND_BOTTOM, place.0, place.1, place.2, place.3, SWP_NOACTIVATE) };
                 return (item, hwnd);
             }
@@ -416,13 +418,15 @@ fn build_controls() {
     repaint();
 }
 
-/// Перерисовать всё и обновить подписи для экранных дикторов
+/// Redraw everything and update the labels for screen readers
 fn repaint() {
-    let Some((hwnd, controls)) =
-        STATE.with_borrow(|state| state.as_ref().map(|state| (state.hwnd, state.controls.clone())))
+    let Some((hwnd, page, controls)) =
+        STATE.with_borrow(|state| state.as_ref().map(|state| (state.hwnd, state.page, state.controls.clone())))
     else {
         return;
     };
+    let title = format!("{} — {APP_NAME}", page_title(page));
+    let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(title)) };
     for (item, control) in controls {
         let _ = unsafe { SetWindowTextW(control, &HSTRING::from(spoken_name(item))) };
     }
@@ -438,14 +442,14 @@ fn focus_first() {
 
 fn close_window() {
     end_capture();
-    // сначала забираем состояние: DestroyWindow вызывает обработчики окон
+    // take the state first: DestroyWindow calls the window procedures
     HOVER.set(None);
     if let Some(state) = STATE.take() {
         let _ = unsafe { DestroyWindow(state.hwnd) };
     }
 }
 
-/// Windows сменила тему или цвет
+/// Windows has changed the theme or the color
 pub fn refresh() {
     let theme = Theme::current();
     let changed = STATE.with_borrow_mut(|state| match state {
@@ -469,7 +473,7 @@ fn set_note(note: Option<Note>) {
     });
 }
 
-// ---- Значения ----
+// ---- Values ----
 
 fn is_on(item: Item) -> bool {
     match item {
@@ -489,6 +493,7 @@ fn chosen(item: Item) -> u32 {
         Item::Show => 1 + c.overlay_at_cursor as u32,
         Item::Size => c.overlay_size,
         Item::Theme => c.theme as u32,
+        Item::Language => c.language as u32,
         _ => 0,
     }
 }
@@ -501,8 +506,11 @@ fn apply(config: Config) {
     rules::apply();
     refresh();
     let look = |c: Config| (c.overlay, c.overlay_size, c.overlay_at_cursor);
+    if old.language != config.language {
+        tray::refresh_icon();
+    }
     if look(old) != look(config) {
-        // сразу показать, как это выглядит
+        // show at once how it looks
         overlay::show(desktops::known_current().unwrap_or(0));
     }
 }
@@ -550,6 +558,9 @@ fn choose(item: Item, index: usize) {
         Item::Theme => {
             c.theme = [ThemeChoice::System, ThemeChoice::Dark, ThemeChoice::Light][value as usize]
         }
+        Item::Language => {
+            c.language = [Language::System, Language::English, Language::Russian][value as usize]
+        }
         _ => {}
     }
     set_note(None);
@@ -596,24 +607,24 @@ fn open_page(page: Page) {
         }
     });
     build_controls();
-    // строка, по которой пришли, исчезла вместе с фокусом
+    // the row that led here is gone together with the focus
     if item_of(unsafe { GetFocus() }).is_none() {
         focus_first();
     }
 }
 
 fn reset() {
-    let question = "Вернуть все настройки к начальным?\nПравила для программ тоже удалятся.";
+    let question = tr("Return all settings to their defaults?\nRules for programs will be removed too.");
     if message_box(question, APP_NAME, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES {
         return;
     }
     config::set_rules(Vec::new());
     apply(DEFAULT);
-    set_note(Some(Note { item: Item::Reset, text: "Готово", error: false }));
+    set_note(Some(Note { item: Item::Reset, text: tr("Done"), error: false }));
     repaint();
 }
 
-// ---- Правила для программ ----
+// ---- Rules for programs ----
 
 fn menu_below(button: HWND, entries: &[Entry]) -> usize {
     let mut area = RECT::default();
@@ -628,8 +639,8 @@ fn edit_rule(button: HWND, index: usize) {
     let Some(rule) = list.get_mut(index) else { return };
     let count = desktops::count().max(rule.desktop + 1);
     let mut entries: Vec<Entry> =
-        (0..count).map(|n| Entry::Item(n as usize + 1, format!("Стол {}", n + 1), n == rule.desktop)).collect();
-    entries.extend([Entry::Line, Entry::Item(REMOVE, "Убрать из списка".to_string(), false)]);
+        (0..count).map(|n| Entry::Item(n as usize + 1, fill("Desktop {}", &[&(n + 1)]), n == rule.desktop)).collect();
+    entries.extend([Entry::Line, Entry::Item(REMOVE, tr("Remove from the list").to_string(), false)]);
     match menu_below(button, &entries) {
         0 => return,
         REMOVE => {
@@ -645,7 +656,7 @@ fn add_rule(button: HWND) {
     let mut open = rules::open_programs();
     open.retain(|program| !list.iter().any(|rule| rule.exe.eq_ignore_ascii_case(&program.exe)));
     if open.is_empty() {
-        overlay::show_message("Сначала откройте программу");
+        overlay::show_message(tr("Open a program first"));
         return;
     }
     let entries: Vec<Entry> =
@@ -663,7 +674,7 @@ fn save_rules(list: Vec<config::Rule>) {
     show_rules();
 }
 
-/// Правило появилось или изменилось без участия этого окна
+/// A rule appeared or changed without this window
 pub fn on_rules_changed() {
     if STATE.with_borrow(|state| state.as_ref().is_some_and(|state| state.page == Page::Programs)) {
         show_rules();
@@ -682,14 +693,14 @@ fn show_rules() {
     build_controls();
 }
 
-// ---- Ввод сочетания ----
+// ---- Typing a combination ----
 
 fn start_capture(item: Item) {
-    // иначе нажатое сочетание сработает, а не попадёт в поле
+    // otherwise the combination works instead of getting into the field
     hotkeys::clear();
     CAPTURING.set(Some(item));
     CHORD.set(0);
-    let text = if is_digits(item) { "Например, Ctrl + 1. Esc — отмена" } else { "Esc — отмена, Delete — убрать" };
+    let text = if is_digits(item) { tr("For example, Ctrl + 1. Esc — cancel") } else { tr("Esc — cancel, Delete — clear") };
     set_note(Some(Note { item, text, error: false }));
     repaint();
 }
@@ -715,7 +726,7 @@ fn save_hotkey(item: Item, pressed: Hotkey) {
     repaint();
 }
 
-/// Модификаторы на момент обрабатываемого нажатия
+/// Modifiers at the moment of the key press being handled
 fn pressed_mods() -> u32 {
     let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0;
     let keys = [(VK_MENU, ALT), (VK_CONTROL, CTRL), (VK_SHIFT, SHIFT), (VK_LWIN, WIN), (VK_RWIN, WIN)];
@@ -727,18 +738,18 @@ fn capture_key(hwnd: HWND, item: Item, key: VIRTUAL_KEY) {
     match key {
         VK_MENU | VK_CONTROL | VK_SHIFT | VK_LWIN | VK_RWIN => {
             if CHORD.replace(mods) != mods && mods.count_ones() > 1 {
-                hotkeys::send_mask_key(); // иначе отпускание откроет «Пуск»
+                hotkeys::send_mask_key(); // otherwise the release opens Start
             }
             let _ = unsafe { InvalidateRect(hwnd, None, false) };
         }
-        MASK_KEY => {} // послали сами
+        MASK_KEY => {} // sent by ourselves
         VK_ESCAPE if mods == 0 => end_capture(),
         VK_DELETE | VK_BACK if mods == 0 && !is_digits(item) => save_hotkey(item, Hotkey::default()),
         _ => save_hotkey(item, Hotkey { mods, key: key.0 as u32 }),
     }
 }
 
-/// Отпустили модификаторы, не нажав больше ничего: сочетание из них одних, как Win + Alt
+/// The modifiers were released and nothing else was pressed: a combination of them alone, like Win + Alt
 fn release_key(hwnd: HWND, item: Item) {
     let mods = CHORD.take();
     if mods.count_ones() > 1 && !is_digits(item) {
@@ -747,7 +758,7 @@ fn release_key(hwnd: HWND, item: Item) {
     let _ = unsafe { InvalidateRect(hwnd, None, false) };
 }
 
-// ---- Элементы ----
+// ---- Controls ----
 
 fn activate(hwnd: HWND, item: Item) {
     match kind(item) {
@@ -765,7 +776,7 @@ fn click(hwnd: HWND, item: Item, x: i32) {
         Kind::Choice(options) => {
             choose(item, (x.max(0) as usize * options.len()) / area.right.max(1) as usize)
         }
-        // крестик справа
+        // cross on the right
         Kind::Keys if can_clear(item) && x > area.right - area.bottom => save_hotkey(item, Hotkey::default()),
         _ => activate(hwnd, item),
     }
@@ -782,11 +793,11 @@ fn step_choice(item: Item, forward: bool) {
     }
 }
 
-/// Надпись на кнопке с сочетанием
+/// Text on the button with a combination
 fn keys_text(item: Item) -> String {
     if CAPTURING.get() == Some(item) {
         return match pressed_mods() {
-            0 => "Нажмите клавиши".to_string(),
+            0 => tr("Press the keys").to_string(),
             mods => hotkeys::describe_mods(mods) + "…",
         };
     }
@@ -796,21 +807,21 @@ fn keys_text(item: Item) -> String {
     } else if hotkey.key != 0 {
         hotkeys::describe(hotkey)
     } else {
-        "Задать".to_string()
+        tr("Set").to_string()
     }
 }
 
 fn button_text(state: &State, item: Item) -> String {
     let text = match (item, state.note) {
         (Item::Rule(index), _) => {
-            return config::rules().get(index).map_or(String::new(), |rule| format!("Стол {}  ▾", rule.desktop + 1))
+            return config::rules().get(index).map_or(String::new(), |rule| fill("Desktop {}  ▾", &[&(rule.desktop + 1)]))
         }
         (Item::Reset, Some(note)) if note.item == Item::Reset => note.text,
-        (Item::Reset, _) => "Сбросить всё",
-        (Item::AddRule, _) => "Добавить",
-        (Item::NextRules, _) => "Дальше",
-        _ if state.page == Page::Main => "Ещё настройки",
-        _ => "Назад",
+        (Item::Reset, _) => tr("Reset all"),
+        (Item::AddRule, _) => tr("Add"),
+        (Item::NextRules, _) => tr("Next"),
+        _ if state.page == Page::Main => tr("More settings"),
+        _ => tr("Back"),
     };
     text.to_string()
 }
@@ -819,7 +830,7 @@ fn spoken_name(item: Item) -> String {
     STATE.with_borrow(|state| {
         let Some(state) = state else { return String::new() };
         let value = match kind(item) {
-            Kind::Toggle => if is_toggle_on(state, item) { "включено" } else { "выключено" }.to_string(),
+            Kind::Toggle => if is_toggle_on(state, item) { tr("on") } else { tr("off") }.to_string(),
             Kind::Choice(options) => {
                 options.iter().find(|(_, v)| *v == chosen(item)).map_or("", |(name, _)| name).to_string()
             }
@@ -836,7 +847,7 @@ fn spoken_name(item: Item) -> String {
     })
 }
 
-// ---- Рисование ----
+// ---- Drawing ----
 
 const LEFT: DRAW_TEXT_FORMAT =
     DRAW_TEXT_FORMAT(DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0);
@@ -856,7 +867,7 @@ fn draw_window(canvas: &mut Canvas, state: &State) {
             canvas.round_rect(line, 0.0, t.border);
         }
         if let Kind::Link = kind(row.item) {
-            continue; // рисует себя сама
+            continue; // draws itself
         }
         let w = WIDTH - 2.0 * MARGIN - control_size(row.item, height).0;
         let (hint, color) = match state.note {
@@ -866,7 +877,7 @@ fn draw_window(canvas: &mut Canvas, state: &State) {
         draw_title(canvas, state, place(MARGIN, y, w, height), &row.title, hint, color);
     }
     if state.page == Page::Programs && rows.len() == 1 {
-        let lines = ["Программа может всегда открываться на своём столе.", "Перетащите её окно в обзоре столов или нажмите «Добавить»."];
+        let lines = [tr("A program can always open on its own desktop."), tr("Drag its window in the overview or press “Add”.")];
         for (index, line) in lines.iter().enumerate() {
             let area = place(MARGIN, TOP + 130.0 + 28.0 * index as f32, WIDTH - 2.0 * MARGIN, 28.0);
             canvas.text(line, area, &state.fonts.text, t.dim, CENTER);
@@ -874,7 +885,7 @@ fn draw_window(canvas: &mut Canvas, state: &State) {
     }
 }
 
-/// Название строки и пояснение под ним
+/// Title of a row and the note under it
 fn draw_title(canvas: &mut Canvas, state: &State, area: Rect, title: &str, hint: &str, hint_color: Color) {
     let (t, s) = (state.theme, state.scale);
     let Rect { x, y, w, h } = area;
@@ -929,7 +940,7 @@ fn draw_control(canvas: &mut Canvas, state: &State, item: Item, hover: bool, foc
             let empty = CAPTURING.get() != Some(item) && !is_digits(item) && !can_clear(item);
             let font = if empty { &state.fonts.text } else { &state.fonts.strong };
             let cross = if can_clear(item) { full.h } else { 0.0 };
-            // с крестиком текст остаётся посередине, пока помещается
+            // with a cross the text stays in the middle while it fits
             let text = keys_text(item);
             let fits = canvas.text_width(&text, font) + 2.0 * cross <= body.w;
             let area = if fits { body } else { rect(body.x + 6.0 * s, body.y, full.w - cross - 6.0 * s, body.h) };
@@ -963,12 +974,12 @@ fn draw_control(canvas: &mut Canvas, state: &State, item: Item, hover: bool, foc
     }
 }
 
-/// Без обращения к STATE: во время рисования оно уже занято
+/// Without touching STATE: it is already busy during drawing
 fn is_toggle_on(state: &State, item: Item) -> bool {
     if item == Item::Autostart { state.autostart } else { is_on(item) }
 }
 
-// ---- Обработчики окон ----
+// ---- Window procedures ----
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
@@ -984,7 +995,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_ERASEBKGND => return LRESULT(1),
         WM_COMMAND => match MESSAGEBOX_RESULT((wp.0 & 0xFFFF) as i32) {
             IDCANCEL => close_window(),
-            // Enter нажимает элемент с фокусом
+            // Enter presses the focused control
             IDOK => {
                 let focused = GetFocus();
                 if let Some(item) = item_of(focused) {
@@ -1079,7 +1090,7 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             VK_DELETE if can_clear(item) => save_hotkey(item, Hotkey::default()),
             _ => {}
         },
-        // отпущенный Alt не должен открывать системное меню после ввода сочетания
+        // a released Alt must not open the system menu after a combination was typed
         WM_SYSKEYUP | WM_SYSCHAR => {}
         WM_SETFOCUS | WM_KILLFOCUS => {
             if msg == WM_KILLFOCUS && capturing {
@@ -1103,7 +1114,7 @@ mod tests {
         assert_eq!(config.switch_mods, CTRL | SHIFT);
         assert!(with_hotkey(DEFAULT, Item::Switch, Hotkey { mods: CTRL, key: 'A' as u32 }).is_err());
         assert!(with_hotkey(DEFAULT, Item::Switch, Hotkey { mods: 0, key: one }).is_err());
-        // уже занято переносом окна
+        // already used for moving a window
         assert!(with_hotkey(DEFAULT, Item::Switch, Hotkey { mods: CTRL | ALT, key: one }).is_err());
     }
 
@@ -1116,7 +1127,8 @@ mod tests {
         assert!(try_key(0, VK_F9.0 as u32).is_ok());
         assert!(try_key(ALT, '5' as u32).is_err());
         assert_eq!(try_key(0, 0).unwrap(), DEFAULT);
-        assert!(try_key(WIN | ALT, MODS_ONLY).is_ok());
+        assert!(try_key(CTRL | ALT, MODS_ONLY).is_ok());
+        assert!(try_key(WIN | ALT, MODS_ONLY).is_err()); // the overview has it
         assert!(try_key(ALT | SHIFT, MODS_ONLY).is_err());
         assert!(try_key(WIN, MODS_ONLY).is_err());
     }
@@ -1129,6 +1141,6 @@ mod tests {
             let shown = items.iter().filter(|item| **item == Item::Key(action)).count();
             assert_eq!(shown, 1, "{name}");
         }
-        assert!(pages.iter().all(|page| (5..=6).contains(&rows(*page, 0).len())));
+        assert!(pages.iter().all(|page| (5..=7).contains(&rows(*page, 0).len())));
     }
 }

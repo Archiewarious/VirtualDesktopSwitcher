@@ -1,5 +1,5 @@
-//! Перестановка столов. В библиотеке winvd этого нет, поэтому метод вызывается напрямую
-//! у того же внутреннего объекта Windows (сборка 26100 и новее).
+//! Changing the order of desktops. The winvd library cannot do it, so the method is called
+//! directly on the same internal object of Windows (build 26100 and newer).
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use windows::core::{Interface, GUID, HRESULT};
@@ -9,13 +9,13 @@ const IMMERSIVE_SHELL: GUID = GUID::from_u128(0xC2F03A33_21F5_47FA_B4BB_156362A2
 const MANAGER_SERVICE: GUID = GUID::from_u128(0xC5E0CDCA_7B6E_41B2_9FC4_D93975CC467B);
 const MANAGER: GUID = GUID::from_u128(0x53F5CA0B_158F_4124_900C_057158060B27);
 
-// номера методов в таблице IVirtualDesktopManagerInternal
+// method numbers in the table of IVirtualDesktopManagerInternal
 const MOVE_DESKTOP: usize = 12;
 const FIND_DESKTOP: usize = 14;
 
 type Object = *mut c_void;
 
-/// COM-объект, который освобождается сам
+/// A COM object that releases itself
 struct Owned(Object);
 
 impl Owned {
@@ -32,7 +32,7 @@ impl Drop for Owned {
     }
 }
 
-/// Поставить стол на место `index`, остальные сдвинутся
+/// Put the desktop in place `index`, the others shift
 pub fn move_desktop(desktop: GUID, index: u32) -> bool {
     unsafe {
         let Ok(shell) =

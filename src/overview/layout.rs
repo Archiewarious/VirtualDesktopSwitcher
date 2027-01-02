@@ -1,7 +1,7 @@
-//! Где на экране обзора лежат столы и окна.
+//! Where desktops and windows are on the overview screen.
 use crate::paint::{rect, Rect};
 
-/// Места столов на экране: столько столбцов, чтобы столы вышли как можно крупнее
+/// Places of the desktops: as many columns as it takes to make the desktops as large as possible
 pub fn grid(count: usize, w: f32, h: f32, margin: f32, gap: f32, header: f32) -> Vec<Rect> {
     let aspect = w / h;
     let tile = |cols: usize| {
@@ -21,8 +21,8 @@ pub fn grid(count: usize, w: f32, h: f32, margin: f32, gap: f32, header: f32) ->
         .collect()
 }
 
-/// Места картинок окон внутри стола: рядами, без наложения, одинаковой высоты и как можно
-/// крупнее. Над каждой остаётся место под заголовок
+/// Places of the window pictures inside a desktop: in rows, without overlapping, of the same height
+/// and as large as possible. Above each one there is room for a title
 pub fn pack(aspects: &[f32], room: Rect, gap: f32, caption: f32) -> Vec<Rect> {
     let count = aspects.len();
     if count == 0 {
@@ -70,7 +70,7 @@ mod tests {
 
     fn check(places: &[Rect], room: Rect) {
         for (i, place) in places.iter().enumerate() {
-            assert!(inside(*place, room), "{place:?} снаружи {room:?}");
+            assert!(inside(*place, room), "{place:?} is outside {room:?}");
             assert!(places[..i].iter().all(|other| !overlap(*place, *other)));
         }
     }
@@ -84,7 +84,7 @@ mod tests {
                 check(&tiles, rect(0.0, 0.0, w, h));
             }
         }
-        // шесть мест на широком экране — три на два
+        // six places on a wide screen make three by two
         let tiles = grid(6, 2560.0, 1440.0, 40.0, 30.0, 47.0);
         assert_eq!(tiles.iter().filter(|tile| tile.y == tiles[0].y).count(), 3);
     }

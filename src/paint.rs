@@ -1,15 +1,15 @@
-//! Рисование в памяти: сглаженные скруглённые фигуры и текст GDI. Никаких лишних DLL,
-//! поэтому программа остаётся маленькой и запускается мгновенно.
+//! Drawing in memory: smooth rounded shapes and GDI text. No extra DLLs, so the program
+//! stays small and starts instantly.
 use crate::config::{self, ThemeChoice};
 use crate::win::registry_bytes;
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::*;
 
-/// Цвет 0xRRGGBB
+/// Color 0xRRGGBB
 pub type Color = u32;
 
-/// Смесь: 0 — только `a`, 1 — только `b`
+/// A mix: 0 — only `a`, 1 — only `b`
 pub fn mix(a: Color, b: Color, t: f32) -> Color {
     let channel = |shift: u32| {
         let (a, b) = ((a >> shift & 0xFF) as f32, (b >> shift & 0xFF) as f32);
@@ -42,7 +42,7 @@ impl Theme {
                 light.is_none_or(|value| value.first() == Some(&0))
             }
         };
-        // Палитра Windows: 8 оттенков акцента от светлого к тёмному, по 4 байта RGBA
+        // Windows palette: 8 shades of the accent color from light to dark, 4 bytes of RGBA each
         let path = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent");
         let palette = registry_bytes(path, w!("AccentPalette")).unwrap_or_default();
         let shade = |index: usize, default: Color| match palette.get(index * 4..index * 4 + 3) {
@@ -80,7 +80,7 @@ impl Theme {
 pub struct Font(HFONT);
 
 impl Font {
-    /// Высота — в пикселях
+    /// The height is in pixels
     pub fn new(face: &str, height: f32, weight: i32) -> Font {
         let mut lf = LOGFONTW {
             lfHeight: -height.round() as i32,
@@ -106,7 +106,7 @@ impl Drop for Font {
     }
 }
 
-/// Прямоугольник в пикселях: x, y, ширина, высота
+/// A rectangle in pixels: x, y, width, height
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
     pub x: f32,
@@ -128,7 +128,7 @@ impl Rect {
         (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
     }
 
-    /// Насколько точка внутри скруглённого прямоугольника: 0 — снаружи, 1 — внутри
+    /// How much of the point is inside the rounded rectangle: 0 — outside, 1 — inside
     fn coverage(&self, radius: f32, px: f32, py: f32) -> f32 {
         let radius = radius.min(self.w / 2.0).min(self.h / 2.0);
         let dx = (px - self.x - self.w / 2.0).abs() - (self.w / 2.0 - radius);
@@ -181,7 +181,7 @@ impl Canvas {
         self.pixels().fill(color);
     }
 
-    /// Закрасить область `bounds` цветом с прозрачностью от `alpha(x, y)`
+    /// Paint the area `bounds` with a color whose opacity is `alpha(x, y)`
     fn blend(&mut self, bounds: Rect, color: Color, alpha: impl Fn(f32, f32) -> f32) {
         let (w, h) = (self.w, self.h);
         let (x0, x1) = (bounds.x.floor().max(0.0) as i32, (bounds.x + bounds.w).ceil().min(w as f32) as i32);
@@ -198,9 +198,9 @@ impl Canvas {
         }
     }
 
-    /// Фигура `r` со скруглением: края сглажены, а ровная середина (отступ `edge` от края)
-    /// закрашивается сразу или, если `center` — None, пропускается. На больших фигурах
-    /// это в десятки раз быстрее, чем считать каждую точку
+    /// Shape `r` with rounded corners: the edges are smooth, and the flat middle (`edge` away from
+    /// the border) is filled at once or, if `center` is None, skipped. On large shapes this is
+    /// tens of times faster than computing every point
     fn shape(&mut self, r: Rect, edge: f32, color: Color, center: Option<Color>, alpha: impl Fn(f32, f32) -> f32) {
         let middle = r.inset(edge.ceil() + 1.0);
         if middle.w < 1.0 || middle.h < 1.0 {
@@ -229,7 +229,7 @@ impl Canvas {
         self.shape(r, radius, color, Some(color), |x, y| r.coverage(radius, x, y));
     }
 
-    /// Рамка толщиной `width` внутри прямоугольника
+    /// A frame of `width` inside the rectangle
     pub fn round_frame(&mut self, r: Rect, radius: f32, width: f32, color: Color) {
         let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
         let inner = r.inset(width);
@@ -238,11 +238,11 @@ impl Canvas {
         self.shape(r, radius.max(width), color, None, alpha);
     }
 
-    /// Буквы рисуются через ClearType на отдельном чёрном холсте, а три его цветных канала
-    /// усредняются: края гладкие и без цветной каймы, которую видно под экранной лупой
+    /// Letters are drawn with ClearType on a separate black canvas, and its three color channels are
+    /// averaged: the edges are smooth and have no color fringe, which a screen magnifier would show
     pub fn text(&mut self, text: &str, r: Rect, font: &Font, color: Color, format: DRAW_TEXT_FORMAT) {
         if text.is_empty() {
-            return; // DrawText падает на пустой строке
+            return; // DrawText fails on an empty string
         }
         let mut text: Vec<u16> = text.encode_utf16().collect();
         let (x, y) = (r.x.round(), r.y.round());
@@ -274,13 +274,13 @@ impl Canvas {
         size.cx as f32
     }
 
-    /// Готовая картинка для CreateIconIndirect; рисовать на холсте после этого уже нельзя
+    /// A finished picture for CreateIconIndirect; the canvas cannot be drawn on after that
     pub fn finish(&mut self) -> HBITMAP {
         unsafe { SelectObject(self.dc, self.old) };
         self.bitmap
     }
 
-    /// Повторить другой холст того же размера
+    /// Copy another canvas of the same size
     pub fn copy_from(&mut self, other: &Canvas) {
         other.copy_to(self.dc);
     }
@@ -300,7 +300,7 @@ impl Drop for Canvas {
     }
 }
 
-/// Ответ на WM_PAINT: отрисовать окно одним куском, без мерцания
+/// Answer to WM_PAINT: draw the window in one piece, without flicker
 pub fn paint_window(hwnd: windows::Win32::Foundation::HWND, draw: impl FnOnce(&mut Canvas)) {
     use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
     unsafe {
@@ -326,7 +326,7 @@ mod tests {
         assert_eq!(mix(0x000000, 0xFF0080, 0.5), 0x800040);
     }
 
-    /// Быстрая закраска середины не должна ничего менять на картинке
+    /// The fast filling of the middle must not change the picture
     #[test]
     fn fast_shapes_match_slow_ones() {
         for (area, radius) in [(rect(3.3, 2.7, 60.5, 41.2), 9.0), (rect(-5.0, 4.0, 90.0, 30.0), 0.0)] {

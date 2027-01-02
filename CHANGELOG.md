@@ -5,6 +5,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 While the version is `0.x`, the project is in early development and anything may change.
 
+## [0.8.0-beta] - 2027-01-02
+
+### Added
+- The interface is in English. Russian is used when Windows is in Russian, and the language
+  can be chosen in the settings.
+- Overview: click a desktop name to rename it, or press `F2`.
+- Overview: drag a desktop by its name to change the order.
+- Overview: type a few letters to find a window, `Enter` opens it. The search also matches
+  by sound and understands a word typed in the wrong keyboard layout.
+
+### Changed
+- `Win+Alt` opens the overview right after the first installation. Hotkeys of existing
+  installations stay as they are.
+- Source code comments are in English.
+
 ## [0.7.0-beta] - 2027-01-02
 
 ### Added
@@ -142,6 +157,7 @@ First public beta release. (0.1.0-beta was pulled before use — it crashed with
   desktop) no longer crashes with "Target window not found" — the move is
   simply skipped.
 
+[0.8.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.8.0-beta
 [0.7.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.7.0-beta
 [0.6.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.6.0-beta
 [0.5.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.5.0-beta

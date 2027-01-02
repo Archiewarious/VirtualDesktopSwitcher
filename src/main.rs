@@ -1,18 +1,21 @@
-//! Переключение виртуальных рабочих столов Windows по горячим клавишам,
-//! с оверлеем и переносом окон. Настройка — из значка в трее.
+//! Switches Windows virtual desktops with hotkeys, moves windows between them and shows
+//! the desktop number on screen. The settings open from the tray icon.
 //!
-//! Хоткеи по умолчанию:
-//!   Alt+1..9        — перейти на стол 1..9
-//!   Ctrl+Alt+1..9   — перенести активное окно на стол 1..9 (без перехода)
-//!   Ctrl+Alt+<тек.> — вернуть последнее перенесённое окно на текущий стол
-//!   Shift+Alt+1..9  — перенести окно на стол 1..9 и перейти вместе с ним
+//! Default hotkeys:
+//!   Alt+1..9            — go to desktop 1..9
+//!   Ctrl+Alt+1..9       — send the active window to desktop 1..9 and stay
+//!   Ctrl+Alt+<current>  — bring back the window sent away last
+//!   Shift+Alt+1..9      — take the active window to desktop 1..9 and go with it
+//!   Win+Alt             — overview of all desktops
 #![windows_subsystem = "windows"]
 
 mod autostart;
 mod config;
 mod desktops;
+mod field;
 mod hotkeys;
 mod install;
+mod lang;
 mod menu;
 mod overlay;
 mod overview;
@@ -27,6 +30,7 @@ mod wheel;
 mod win;
 
 use hotkeys::Action;
+use lang::tr;
 use std::cell::Cell;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -40,7 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub const APP_NAME: &str = "Virtual Desktop Switcher";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-// Отладочная сборка живёт отдельно и не мешает установленной программе
+// The debug build lives separately and does not disturb the installed program
 #[cfg(not(debug_assertions))]
 pub const MAIN_CLASS: PCWSTR = w!("VirtualDesktopSwitcherMain");
 #[cfg(debug_assertions)]
@@ -48,21 +52,21 @@ pub const MAIN_CLASS: PCWSTR = w!("VirtualDesktopSwitcherDebug");
 pub const TASK_NAME: &str =
     if cfg!(debug_assertions) { "VirtualDesktopSwitcher (debug)" } else { "VirtualDesktopSwitcher" };
 
-/// Запуск Планировщиком при входе в Windows
+/// Started by Task Scheduler at sign-in
 pub const AUTOSTART_ARG: &str = "/autostart";
-/// Первый запуск после установки
+/// First start after installation
 pub const WELCOME_ARG: &str = "/welcome";
-/// Ярлык «Обзор столов»: его можно закрепить на панели задач
+/// The “Desktop overview” shortcut, it can be pinned to the taskbar
 pub const OVERVIEW_ARG: &str = "/overview";
 
-/// Таймеры главного окна
+/// Timers of the main window
 pub const TIMER_FOCUS: usize = 1;
 pub const TIMER_OVERLAY: usize = 2;
 const TIMER_CONNECT: usize = 3;
 pub const TIMER_RULES: usize = 4;
 pub const TIMER_PLACES: usize = 5;
 
-/// Сообщения главного окна
+/// Messages of the main window
 pub const WM_TRAY: u32 = WM_APP;
 pub const WM_HOOK_HOTKEY: u32 = WM_APP + 1;
 pub const WM_DESKTOPS_CHANGED: u32 = WM_APP + 2;
@@ -78,7 +82,7 @@ fn main() {
         install::uninstall();
         return;
     }
-    // Отладочная сборка работает с места, релизная при запуске не из LocalAppData ставит себя туда
+    // The debug build works in place, the release one installs itself when started outside LocalAppData
     if !cfg!(debug_assertions) && !install::is_installed_copy() {
         init_com();
         install::close_running_copy();
@@ -103,14 +107,14 @@ fn init_com() {
 
 fn run(arg: &str) {
     unsafe {
-        // клавиши отзываются сразу, даже когда процессор занят на 100%
+        // hotkeys respond at once even when the processor is fully busy
         let _ = SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
         win::register_class(MAIN_CLASS, Some(main_proc));
         let hwnd =
             win::create_window(WINDOW_EX_STYLE(0), MAIN_CLASS, APP_NAME, WS_POPUP, (0, 0, 0, 0), None, 0);
         win::set_main_window(hwnd);
 
-        // сначала клавиши, всё остальное — после
+        // hotkeys first, everything else after them
         hotkeys::apply();
         init_com();
         connect();
@@ -119,7 +123,8 @@ fn run(arg: &str) {
         wheel::apply();
         overlay::warm_up();
         if arg == WELCOME_ARG {
-            tray::notify("Программа работает. Alt + 1…9 — столы, настройки — по щелчку на значке.", NIIF_INFO);
+            let text = tr("The program is running. Alt + 1…9 switches desktops, Win + Alt shows all of them. Click the icon for settings.");
+            tray::notify(text, NIIF_INFO);
         }
 
         if arg == OVERVIEW_ARG {
@@ -128,7 +133,10 @@ fn run(arg: &str) {
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            if settings::is_dialog_message(&msg) || rename::is_dialog_message(&msg) {
+            if settings::is_dialog_message(&msg)
+                || rename::is_dialog_message(&msg)
+                || overview::is_dialog_message(&msg)
+            {
                 continue;
             }
             let _ = TranslateMessage(&msg);
@@ -140,8 +148,8 @@ fn run(arg: &str) {
 const FIRST_RETRY_MS: u32 = 250;
 thread_local!(static RETRY_MS: Cell<u32> = const { Cell::new(FIRST_RETRY_MS) });
 
-/// Значок в трее и связь с Explorer. При входе в Windows программа запускается раньше
-/// панели задач, поэтому повторяет попытку, пока та не появится
+/// Tray icon and the connection to Explorer. At sign-in the program starts before the taskbar,
+/// so it keeps trying until the taskbar appears
 fn connect() {
     desktops::sync();
     let ready = tray::refresh_icon() && desktops::known_current().is_some();
@@ -156,7 +164,7 @@ fn connect() {
     }
 }
 
-/// Снять хоткеи и значок, затем выйти из цикла сообщений
+/// Remove the hotkeys and the icon, then leave the message loop
 pub fn quit() {
     hotkeys::clear();
     tray::remove_icon();
@@ -189,12 +197,12 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             return LRESULT(1);
         }
         WM_SHOW_OVERVIEW => {
-            // ответить сразу: пока ждёт чужая программа, Windows не даёт спрашивать о столах
+            // answer at once: while another program waits, Windows does not let us ask about desktops
             let _ = ReplyMessage(LRESULT(1));
             desktops::run(Action::Overview);
         }
         WM_SETTINGCHANGE => {
-            // возможно, сменилась тёмная или светлая тема
+            // the theme may have changed to dark or light
             tray::refresh_icon();
             settings::refresh();
         }
@@ -202,7 +210,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             places::freeze(true);
             return LRESULT(1);
         }
-        // 0 — выключение отменили
+        // 0 — the shutdown was cancelled
         WM_ENDSESSION => places::freeze(wp.0 != 0),
         WM_CLOSE => quit(),
         _ if msg == tray::taskbar_created_message() => connect(),
