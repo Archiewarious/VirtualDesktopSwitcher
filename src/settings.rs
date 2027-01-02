@@ -3,7 +3,7 @@
 //! Каждый переключатель и поле — отдельное дочернее окно: работают Tab, стрелки и пробел,
 //! а экранная лупа видит, где фокус.
 use crate::config::{self, Config, Hotkey, ThemeChoice, DEFAULT};
-use crate::hotkeys::{self, key_index, Action, ALT, CTRL, SHIFT, WIN};
+use crate::hotkeys::{self, key_index, Action, ALT, CTRL, MASK_KEY, MODS_ONLY, SHIFT, WIN};
 use crate::menu::{self, Entry};
 use crate::paint::{mix, paint_window, rect, Canvas, Color, Font, Rect, Theme};
 use crate::win::{create_window, main_window, message_box, place_on_screen, register_class, use_dark_title};
@@ -184,6 +184,11 @@ fn with_hotkey(mut c: Config, item: Item, pressed: Hotkey) -> Result<Config, &'s
         if !('1' as u32..='9' as u32).contains(&key) || mods == 0 {
             return Err("Нужны Ctrl, Alt или Shift и цифра 1–9");
         }
+    } else if key == MODS_ONLY {
+        // Alt + Shift и Ctrl + Shift переключают язык
+        if mods.count_ones() < 2 || mods & (SHIFT | WIN) == SHIFT {
+            return Err("Добавьте ещё одну клавишу");
+        }
     } else if key != 0 && mods & (CTRL | ALT | WIN) == 0 && !is_safe_alone(key) {
         return Err("Добавьте Ctrl или Alt");
     }
@@ -238,6 +243,8 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     /// поле, которое сейчас ждёт сочетание клавиш
     static CAPTURING: Cell<Option<Item>> = const { Cell::new(None) };
+    /// модификаторы, зажатые во время ввода
+    static CHORD: Cell<u32> = const { Cell::new(0) };
     static HOVER: Cell<Option<HWND>> = const { Cell::new(None) };
     /// окном управляют с клавиатуры: рамка вокруг элемента с фокусом нужна только тогда
     static KEYBOARD: Cell<bool> = const { Cell::new(false) };
@@ -681,6 +688,7 @@ fn start_capture(item: Item) {
     // иначе нажатое сочетание сработает, а не попадёт в поле
     hotkeys::clear();
     CAPTURING.set(Some(item));
+    CHORD.set(0);
     let text = if is_digits(item) { "Например, Ctrl + 1. Esc — отмена" } else { "Esc — отмена, Delete — убрать" };
     set_note(Some(Note { item, text, error: false }));
     repaint();
@@ -718,12 +726,25 @@ fn capture_key(hwnd: HWND, item: Item, key: VIRTUAL_KEY) {
     let mods = pressed_mods();
     match key {
         VK_MENU | VK_CONTROL | VK_SHIFT | VK_LWIN | VK_RWIN => {
+            if CHORD.replace(mods) != mods && mods.count_ones() > 1 {
+                hotkeys::send_mask_key(); // иначе отпускание откроет «Пуск»
+            }
             let _ = unsafe { InvalidateRect(hwnd, None, false) };
         }
+        MASK_KEY => {} // послали сами
         VK_ESCAPE if mods == 0 => end_capture(),
         VK_DELETE | VK_BACK if mods == 0 && !is_digits(item) => save_hotkey(item, Hotkey::default()),
         _ => save_hotkey(item, Hotkey { mods, key: key.0 as u32 }),
     }
+}
+
+/// Отпустили модификаторы, не нажав больше ничего: сочетание из них одних, как Win + Alt
+fn release_key(hwnd: HWND, item: Item) {
+    let mods = CHORD.take();
+    if mods.count_ones() > 1 && !is_digits(item) {
+        save_hotkey(item, Hotkey { mods, key: MODS_ONLY });
+    }
+    let _ = unsafe { InvalidateRect(hwnd, None, false) };
 }
 
 // ---- Элементы ----
@@ -1047,7 +1068,9 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         }
         WM_KEYDOWN | WM_SYSKEYDOWN if capturing => capture_key(hwnd, item, VIRTUAL_KEY(wp.0 as u16)),
         WM_KEYUP | WM_SYSKEYUP if capturing => {
-            let _ = InvalidateRect(hwnd, None, false);
+            if [VK_MENU, VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN].contains(&VIRTUAL_KEY(wp.0 as u16)) {
+                release_key(hwnd, item);
+            }
         }
         WM_KEYDOWN => match VIRTUAL_KEY(wp.0 as u16) {
             VK_SPACE => activate(hwnd, item),
@@ -1093,6 +1116,9 @@ mod tests {
         assert!(try_key(0, VK_F9.0 as u32).is_ok());
         assert!(try_key(ALT, '5' as u32).is_err());
         assert_eq!(try_key(0, 0).unwrap(), DEFAULT);
+        assert!(try_key(WIN | ALT, MODS_ONLY).is_ok());
+        assert!(try_key(ALT | SHIFT, MODS_ONLY).is_err());
+        assert!(try_key(WIN, MODS_ONLY).is_err());
     }
 
     #[test]

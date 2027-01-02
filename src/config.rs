@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
-/// Сочетание клавиш; key = 0 — не задано
+/// Сочетание клавиш; key = 0 — не задано, MODS_ONLY — одни модификаторы
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Hotkey {
     pub mods: u32,
@@ -153,7 +153,7 @@ fn hotkey_to_string(hotkey: Hotkey) -> String {
 
 fn hotkey_from_string(text: &str) -> Hotkey {
     let parsed = text.split_once("vk").and_then(|(mods, key)| {
-        let key = u32::from_str_radix(key.trim(), 16).ok().filter(|key| (1..255).contains(key))?;
+        let key = u32::from_str_radix(key.trim(), 16).ok().filter(|key| (1..=255).contains(key))?;
         Some(Hotkey { mods: mods_from_string(mods), key })
     });
     parsed.unwrap_or(NO_KEY)

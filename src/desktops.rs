@@ -191,6 +191,11 @@ pub fn run(action: Action) {
         Action::ShiftLeft | Action::ShiftRight => {
             let target = neighbour(cur, action == Action::ShiftRight, false);
             if let Some(n) = target.filter(|&n| reorder::move_desktop(id, n)) {
+                rules::renumber(|desktop| match desktop {
+                    _ if desktop == cur => n,
+                    _ if desktop == n => cur,
+                    _ => desktop,
+                });
                 remember(n, id);
                 overlay::show(n);
             }
@@ -284,15 +289,46 @@ fn remove(cur: u32, id: GUID) {
     let Some(target) = id_of(n) else { return };
     PENDING.set(None);
     arrive(n);
-    if winvd::remove_desktop(id, target).is_ok() {
-        PREVIOUS.set(None);
-        LAST_ACTIVE.with_borrow_mut(|map| map.remove(&id));
-        if let Some((n, id)) = current() {
-            remember(n, id);
+    if destroy(cur, id, n, target) {
+        if let Some(n) = known_current() {
             overlay::show(n);
             focus_last(n);
         }
     }
+}
+
+/// Удалить любой стол из обзора. Если он текущий, мы окажемся на соседнем
+pub fn remove_at(n: u32) -> bool {
+    let Some(next) = neighbour(n, n == 0, false) else { return false };
+    let (Some(id), Some(target)) = (id_of(n), id_of(next)) else { return false };
+    if current_number() == Some(n) {
+        PENDING.set(None);
+        if winvd::switch_desktop(next).is_err() {
+            return false;
+        }
+        remember(next, target);
+    }
+    destroy(n, id, next, target)
+}
+
+/// Удалить стол `n`, его окна отправить на `next`
+fn destroy(n: u32, id: GUID, next: u32, target: GUID) -> bool {
+    if winvd::remove_desktop(id, target).is_err() {
+        return false;
+    }
+    PREVIOUS.set(None);
+    LAST_ACTIVE.with_borrow_mut(|map| map.remove(&id));
+    rules::renumber(|desktop| after_removal(desktop, n, next));
+    if let Some((n, id)) = current() {
+        remember(n, id);
+    }
+    true
+}
+
+/// Новый номер стола `desktop`, когда стол `n` удалили, а его окна ушли на `next`
+fn after_removal(desktop: u32, n: u32, next: u32) -> u32 {
+    let desktop = if desktop == n { next } else { desktop };
+    desktop - (desktop > n) as u32
 }
 
 fn arrive(n: u32) {
@@ -358,7 +394,7 @@ pub fn send_new_window(hwnd: HWND, n: u32) -> Result<bool, ()> {
     Ok(true)
 }
 
-const REFUSED: &str = "Windows не даёт управлять этим окном";
+pub const REFUSED: &str = "Windows не даёт управлять этим окном";
 
 /// Показывать активное окно на всех столах или снова только на одном
 fn toggle_pin() {
@@ -474,5 +510,13 @@ mod tests {
         assert_eq!(step(0, 3, false, true), Some(2));
         assert_eq!(step(0, 1, true, true), None);
         assert_eq!(step(0, 1, false, true), None);
+    }
+
+    #[test]
+    fn numbers_after_removing_a_desktop() {
+        let all = |n, next| [0, 1, 2, 3].map(|desktop| after_removal(desktop, n, next));
+        assert_eq!(all(2, 1), [0, 1, 1, 2]);
+        assert_eq!(all(0, 1), [0, 0, 1, 2]);
+        assert_eq!(all(3, 2), [0, 1, 2, 2]);
     }
 }

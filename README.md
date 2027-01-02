@@ -17,7 +17,7 @@ Switch Windows virtual desktops with `Alt+1…9` and move windows between them. 
 | `Ctrl+Alt+<current desktop>` | Bring back the window you sent away last |
 | `Shift+Alt+1…9` | Take the active window to desktop N and go with it |
 
-Any combination can be changed in the settings. These actions have no keys until you set them:
+Any combination can be changed in the settings. These actions have no keys until you set them (modifiers alone, such as `Win+Alt`, work too):
 
 - **Browse:** overview of all desktops, previous desktop, desktop to the left or right.
 - **Desktops:** create, rename, move left or right, remove.
@@ -25,7 +25,7 @@ Any combination can be changed in the settings. These actions have no keys until
 
 ## What else it does
 
-- Shows all desktops on one screen with live pictures of their windows. Click a desktop or a window to go there, drag a window to move it to another desktop or to a new one. Arrows, Enter, digits and Esc work too. Open it with a hotkey or from the tray menu.
+- Shows all desktops on one screen with live pictures of their windows. Click a desktop or a window to go there, drag a window to move it to another desktop or to a new one. Crosses close windows and remove desktops. Arrows, Enter, digits, Delete and Esc work too. Open it with a hotkey, from the tray menu or with the "Обзор столов" shortcut in the Start menu, which can be pinned to the taskbar.
 - Opens programs on their own desktops: for example, Telegram always on desktop 3. Move its window there with a hotkey or in the overview, or pick the desktop in the settings. The rule applies when the program starts; windows you open later stay where you opened them.
 - Remembers which desktop each program is on and brings them back after a restart or a power cut. A program whose windows are on different desktops is left alone, and so is File Explorer.
 - Switches desktops with the mouse wheel over the taskbar (off by default).
@@ -90,7 +90,7 @@ Desktop switching is built on [winvd](https://github.com/Ciantic/VirtualDesktopA
 | `Ctrl+Alt+<текущий стол>` | Вернуть окно, отправленное последним |
 | `Shift+Alt+1…9` | Забрать окно на стол N и перейти вместе с ним |
 
-Любое сочетание можно поменять в настройках. Там же можно назначить клавиши остальным действиям, изначально они ничего не занимают:
+Любое сочетание можно поменять в настройках. Там же можно назначить клавиши остальным действиям, изначально они ничего не занимают (подойдут и одни модификаторы, например `Win+Alt`):
 
 - **Листать столы:** обзор всех столов, предыдущий стол, стол слева, стол справа.
 - **Изменить столы:** создать, назвать, сдвинуть влево или вправо, удалить.
@@ -98,7 +98,7 @@ Desktop switching is built on [winvd](https://github.com/Ciantic/VirtualDesktopA
 
 ## Что ещё умеет
 
-- Показывает все столы на одном экране с живыми картинками окон. Щелчок по столу или окну переходит туда, окно можно перетащить на другой стол или на новый. Работают и стрелки, Enter, цифры, Esc. Открывается клавишей или из меню значка.
+- Показывает все столы на одном экране с живыми картинками окон. Щелчок по столу или окну переходит туда, окно можно перетащить на другой стол или на новый. Крестики закрывают окна и удаляют столы. Работают и стрелки, Enter, цифры, Delete, Esc. Открывается клавишей, из меню значка или ярлыком «Обзор столов» из меню «Пуск», его можно закрепить на панели задач.
 - Открывает программы на своих столах: например, Telegram всегда на столе 3. Перенесите его окно туда клавишами или в обзоре либо выберите стол в настройках. Правило действует при запуске программы, окна, открытые позже, остаются там, где их открыли.
 - Помнит, на каком столе стоит каждая программа, и возвращает их туда после перезагрузки или отключения света. Программы, у которых окна на разных столах, и папки Проводника не трогает.
 - Листает столы колесом мыши над панелью задач (включается в настройках).

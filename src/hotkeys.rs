@@ -1,7 +1,8 @@
 //! Регистрация горячих клавиш.
 //!
 //! Обычный путь — RegisterHotKey. Если сочетание уже занято другой программой,
-//! оно перехватывается клавиатурным хуком (так же делал AutoHotkey).
+//! оно перехватывается клавиатурным хуком (так же делал AutoHotkey). Сочетания из одних
+//! модификаторов, например Win + Alt, RegisterHotKey не умеет, их тоже ловит хук.
 use crate::config::{self, Config, Hotkey};
 use crate::win::{instance, main_window};
 use crate::{rules, tray, wheel, WM_HOOK_HOTKEY};
@@ -19,6 +20,10 @@ pub const ALT: u32 = MOD_ALT.0;
 pub const CTRL: u32 = MOD_CONTROL.0;
 pub const SHIFT: u32 = MOD_SHIFT.0;
 pub const WIN: u32 = MOD_WIN.0;
+/// Вместо кода клавиши: сочетание из одних модификаторов
+pub const MODS_ONLY: u32 = 0xFF;
+/// Код, которого нет на клавиатурах
+pub const MASK_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 
 /// Номера столов — с нуля
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,7 +133,9 @@ pub fn apply() {
         // удержание клавиши повторяет только шаг влево/вправо
         let repeat = matches!(action, Action::Left | Action::Right);
         let mods = HOT_KEY_MODIFIERS(hotkey.mods) | if repeat { HOT_KEY_MODIFIERS(0) } else { MOD_NOREPEAT };
-        if unsafe { RegisterHotKey(main_window(), id as i32, mods, hotkey.key) }.is_err() {
+        if hotkey.key == MODS_ONLY
+            || unsafe { RegisterHotKey(main_window(), id as i32, mods, hotkey.key) }.is_err()
+        {
             taken.push((*hotkey, id));
         }
     }
@@ -192,20 +199,84 @@ pub fn held_mods() -> u32 {
 
 /// Нажатие «пустой» клавиши: без него отпускание Alt/Win откроет меню окна или «Пуск»,
 /// ведь Windows не увидела клавишу, которую проглотил хук
-fn send_mask_key() {
+pub fn send_mask_key() {
     let key = |flags| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
-            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0xE8), dwFlags: flags, ..Default::default() },
+            ki: KEYBDINPUT { wVk: MASK_KEY, dwFlags: flags, ..Default::default() },
         },
     };
     let keys = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
     unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
 }
 
+/// Сочетание из одних модификаторов срабатывает, когда их отпустили и других клавиш между
+/// ними не было: так Win + Alt не мешает Win + Alt + R
+#[derive(Default)]
+struct Chord {
+    seen: u32,
+    spoiled: bool,
+}
+
+impl Chord {
+    /// `bit` — модификатор или 0 для обычной клавиши, `held` — что было зажато до события.
+    /// Возвращает отпущенное сочетание
+    fn on_key(&mut self, bit: u32, up: bool, held: u32) -> Option<u32> {
+        match (bit, up) {
+            (0, false) => self.spoiled = true,
+            (0, true) => {}
+            (_, false) => {
+                if held == 0 {
+                    *self = Chord::default();
+                }
+                self.seen |= bit;
+            }
+            (_, true) if held & !bit == 0 => {
+                let clean = !std::mem::replace(&mut self.spoiled, true);
+                return clean.then_some(self.seen);
+            }
+            (_, true) => {}
+        }
+        None
+    }
+}
+
+fn modifier(key: u32) -> u32 {
+    match VIRTUAL_KEY(key as u16) {
+        VK_LMENU | VK_RMENU | VK_MENU => ALT,
+        VK_LCONTROL | VK_RCONTROL | VK_CONTROL => CTRL,
+        VK_LSHIFT | VK_RSHIFT | VK_SHIFT => SHIFT,
+        VK_LWIN | VK_RWIN => WIN,
+        _ => 0,
+    }
+}
+
+fn watch_chord(key: u32, up: bool) {
+    thread_local!(static CHORD: RefCell<Chord> = RefCell::new(Chord::default()));
+    let (bit, held) = (modifier(key), held_mods());
+    let (released, seen) = CHORD.with_borrow_mut(|chord| {
+        let released = chord.on_key(bit, up, held);
+        (released, if chord.spoiled { 0 } else { chord.seen })
+    });
+    if !up && held & bit == 0 && hooked_id(MODS_ONLY, seen).is_some() {
+        send_mask_key(); // пока зажаты: иначе отпускание откроет «Пуск» или меню окна
+    }
+    if let Some(id) = released.and_then(|mods| hooked_id(MODS_ONLY, mods)) {
+        post_hotkey(id);
+    }
+}
+
+fn post_hotkey(id: usize) {
+    let target = HWND(HOOK_TARGET.load(Relaxed) as *mut c_void);
+    let _ = unsafe { PostMessageW(target, WM_HOOK_HOTKEY, WPARAM(id), LPARAM(0)) };
+}
+
 unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let event = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+        if event.vkCode != MASK_KEY.0 as u32 {
+            watch_chord(event.vkCode, event.flags.contains(LLKHF_UP));
+        }
         let swallowed = &SWALLOWED[event.vkCode as usize & 0xFF];
         if event.flags.contains(LLKHF_UP) {
             if swallowed.swap(false, Relaxed) {
@@ -213,23 +284,19 @@ unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
             }
         } else if swallowed.load(Relaxed) {
             return LRESULT(1); // автоповтор удерживаемой клавиши
-        } else if let Some(id) = hooked_id(event.vkCode) {
+        } else if let Some(id) = hooked_id(event.vkCode, held_mods()).filter(|_| event.vkCode != MODS_ONLY) {
             swallowed.store(true, Relaxed);
             send_mask_key();
-            let target = HWND(HOOK_TARGET.load(Relaxed) as *mut c_void);
-            let _ = PostMessageW(target, WM_HOOK_HOTKEY, WPARAM(id), LPARAM(0));
+            post_hotkey(id);
             return LRESULT(1);
         }
     }
     CallNextHookEx(None, code, wp, lp)
 }
 
-fn hooked_id(key: u32) -> Option<usize> {
+fn hooked_id(key: u32, mods: u32) -> Option<usize> {
     let hooked = HOOKED.read().ok()?;
-    if !hooked.iter().any(|(hotkey, _)| hotkey.key == key) {
-        return None;
-    }
-    let pressed = Hotkey { mods: held_mods(), key };
+    let pressed = Hotkey { mods, key };
     hooked.iter().find(|(hotkey, _)| *hotkey == pressed).map(|(_, id)| *id)
 }
 
@@ -241,6 +308,9 @@ pub fn describe_mods(mods: u32) -> String {
 }
 
 pub fn describe(hotkey: Hotkey) -> String {
+    if hotkey.key == MODS_ONLY {
+        return describe_mods(hotkey.mods).trim_end_matches(" + ").to_string();
+    }
     describe_mods(hotkey.mods) + &key_name(hotkey.key)
 }
 
@@ -303,5 +373,29 @@ mod tests {
     #[test]
     fn describes_hotkeys() {
         assert_eq!(describe(Hotkey { mods: CTRL | ALT, key: VK_LEFT.0 as u32 }), "Ctrl + Alt + ←");
+        assert_eq!(describe(Hotkey { mods: WIN | ALT, key: MODS_ONLY }), "Win + Alt");
+    }
+
+    /// Нажатия подряд: положительное число — нажать, отрицательное — отпустить, 0 — обычная клавиша
+    fn released(keys: &[i32]) -> Vec<u32> {
+        let (mut chord, mut held) = (Chord::default(), 0);
+        let mut fired = Vec::new();
+        for &key in keys {
+            let bit = key.unsigned_abs();
+            fired.extend(chord.on_key(bit, key < 0, held));
+            held = if key < 0 { held & !bit } else { held | bit };
+        }
+        fired
+    }
+
+    #[test]
+    fn chords_of_modifiers_only() {
+        let (win, alt, ctrl) = (WIN as i32, ALT as i32, CTRL as i32);
+        assert_eq!(released(&[win, alt, -alt, -win]), [WIN | ALT]);
+        assert_eq!(released(&[alt, win, win, win, -alt, -win]), [WIN | ALT]);
+        assert_eq!(released(&[win, alt, 0, -alt, -win]), []);
+        assert_eq!(released(&[win, alt, 0, -win, -alt, win, alt, -win, -alt]), [WIN | ALT]);
+        assert_eq!(released(&[win, alt, ctrl, -ctrl, -alt, -win]), [WIN | ALT | CTRL]);
+        assert_eq!(released(&[win, -win, alt, -alt]), [WIN, ALT]);
     }
 }

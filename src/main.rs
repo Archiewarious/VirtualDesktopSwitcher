@@ -26,6 +26,7 @@ mod tray;
 mod wheel;
 mod win;
 
+use hotkeys::Action;
 use std::cell::Cell;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -51,6 +52,8 @@ pub const TASK_NAME: &str =
 pub const AUTOSTART_ARG: &str = "/autostart";
 /// Первый запуск после установки
 pub const WELCOME_ARG: &str = "/welcome";
+/// Ярлык «Обзор столов»: его можно закрепить на панели задач
+pub const OVERVIEW_ARG: &str = "/overview";
 
 /// Таймеры главного окна
 pub const TIMER_FOCUS: usize = 1;
@@ -65,6 +68,7 @@ pub const WM_HOOK_HOTKEY: u32 = WM_APP + 1;
 pub const WM_DESKTOPS_CHANGED: u32 = WM_APP + 2;
 pub const WM_SHOW_SETTINGS: u32 = WM_APP + 3;
 pub const WM_WHEEL: u32 = WM_APP + 4;
+pub const WM_SHOW_OVERVIEW: u32 = WM_APP + 5;
 
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_default();
@@ -82,7 +86,8 @@ fn main() {
         return;
     }
     if let Some(running) = install::running_copy() {
-        if arg == AUTOSTART_ARG || install::show_settings_of(running) {
+        let message = if arg == OVERVIEW_ARG { WM_SHOW_OVERVIEW } else { WM_SHOW_SETTINGS };
+        if arg == AUTOSTART_ARG || install::ask(running, message) {
             return;
         }
         install::close_running_copy();
@@ -115,6 +120,10 @@ fn run(arg: &str) {
         overlay::warm_up();
         if arg == WELCOME_ARG {
             tray::notify("Программа работает. Alt + 1…9 — столы, настройки — по щелчку на значке.", NIIF_INFO);
+        }
+
+        if arg == OVERVIEW_ARG {
+            desktops::run(Action::Overview);
         }
 
         let mut msg = MSG::default();
@@ -178,6 +187,11 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_SHOW_SETTINGS => {
             settings::show_window();
             return LRESULT(1);
+        }
+        WM_SHOW_OVERVIEW => {
+            // ответить сразу: пока ждёт чужая программа, Windows не даёт спрашивать о столах
+            let _ = ReplyMessage(LRESULT(1));
+            desktops::run(Action::Overview);
         }
         WM_SETTINGCHANGE => {
             // возможно, сменилась тёмная или светлая тема

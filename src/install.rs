@@ -1,6 +1,6 @@
 //! Установка в LocalAppData, ярлыки, удаление, единственный экземпляр.
 use crate::win::message_box;
-use crate::{autostart, APP_NAME, MAIN_CLASS, WELCOME_ARG, WM_SHOW_SETTINGS};
+use crate::{autostart, APP_NAME, MAIN_CLASS, OVERVIEW_ARG, WELCOME_ARG};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -55,14 +55,14 @@ pub fn running_copy() -> Option<HWND> {
     unsafe { FindWindowW(MAIN_CLASS, PCWSTR::null()).ok() }
 }
 
-/// Попросить работающую копию открыть настройки. false — она не отвечает
-pub fn show_settings_of(running: HWND) -> bool {
+/// Попросить работающую копию открыть настройки или обзор. false — она не отвечает
+pub fn ask(running: HWND, message: u32) -> bool {
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(running, Some(&mut pid));
         let _ = AllowSetForegroundWindow(pid);
         let (wp, lp) = (WPARAM(0), LPARAM(0));
-        SendMessageTimeoutW(running, WM_SHOW_SETTINGS, wp, lp, SMTO_ABORTIFHUNG, 3000, None).0 != 0
+        SendMessageTimeoutW(running, message, wp, lp, SMTO_ABORTIFHUNG, 3000, None).0 != 0
     }
 }
 
@@ -130,6 +130,7 @@ pub fn install() {
     let menu = menu_dir();
     if fs::create_dir_all(&menu).is_ok() {
         let _ = create_shortcut(&menu.join("Virtual Desktop Switcher.lnk"), &exe, "", APP_NAME);
+        let _ = create_shortcut(&menu.join("Обзор столов.lnk"), &exe, OVERVIEW_ARG, "Все столы и окна на одном экране");
         let _ = create_shortcut(&menu.join("Удалить.lnk"), &exe, "/uninstall", "Удалить Virtual Desktop Switcher");
     }
     let _ = Command::new(exe).args(first_time.then_some(WELCOME_ARG)).spawn();

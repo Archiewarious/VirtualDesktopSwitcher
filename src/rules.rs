@@ -202,6 +202,17 @@ pub fn settle(hwnd: HWND, desktop: u32) {
     settings::on_rules_changed();
 }
 
+/// Столы удалили или поменяли местами: правила идут вслед за своими столами
+pub fn renumber(new_number: impl Fn(u32) -> u32) {
+    let old = config::rules();
+    let mut rules = old.clone();
+    rules.iter_mut().for_each(|rule| rule.desktop = new_number(rule.desktop));
+    if rules != old {
+        config::set_rules(rules);
+        settings::on_rules_changed();
+    }
+}
+
 // ---- Открытые программы ----
 
 fn windows_of(exe: &str) -> impl Iterator<Item = HWND> + '_ {

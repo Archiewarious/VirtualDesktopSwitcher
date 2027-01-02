@@ -5,6 +5,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 While the version is `0.x`, the project is in early development and anything may change.
 
+## [0.7.0-beta] - 2027-01-02
+
+### Added
+- Overview: close a window with the cross above it or with the middle mouse button.
+- Overview: remove a desktop with the cross above it. Its windows go to the next desktop.
+- Overview opens and closes with a smooth animation: the desktop shrinks into the grid
+  and grows back. It is off when animation effects are off in Windows settings.
+- Hotkeys made of modifiers only, for example `Win+Alt` for the overview. They work when
+  the keys are released, so `Win+Alt+R` and the like are not affected.
+- "Обзор столов" shortcut in the Start menu opens the overview. It can be pinned to
+  the taskbar.
+
+### Changed
+- Window titles in the overview are above the pictures.
+- Program rules follow their desktops when desktops are moved or removed.
+
 ## [0.6.0-beta] - 2027-01-02
 
 ### Added
@@ -126,6 +142,7 @@ First public beta release. (0.1.0-beta was pulled before use — it crashed with
   desktop) no longer crashes with "Target window not found" — the move is
   simply skipped.
 
+[0.7.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.7.0-beta
 [0.6.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.6.0-beta
 [0.5.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.5.0-beta
 [0.4.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.4.0-beta
