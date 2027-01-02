@@ -2,7 +2,7 @@
 
 Switch Windows virtual desktops with `Alt+1…9` and move windows between them. One 0.8 MB `.exe`, no runtime, no background polling.
 
-![Windows 11](https://img.shields.io/badge/Windows-11%2024H2%2B-0067C0) ![Rust](https://img.shields.io/badge/Rust-native-orange) ![License](https://img.shields.io/badge/license-free%20for%20noncommercial%20use-2ea44f)
+![Windows 11](https://img.shields.io/badge/Windows-11%2024H2%2B-0067C0) ![Rust](https://img.shields.io/badge/Rust-native-orange) ![License](https://img.shields.io/badge/license-MIT-2ea44f)
 
 **English** | [Русский](README.ru.md)
 
@@ -83,6 +83,6 @@ cargo run        # debug copy: runs in place, does not touch the installed one
 
 ## License
 
-Free for any noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE): use it, change it, share it. For commercial use, [open an issue](../../issues) to agree on terms. Version 0.1.1 and older remain under the MIT License.
+[MIT](LICENSE)
 
 Desktop switching is built on [winvd](https://github.com/Ciantic/VirtualDesktopAccessor) by Jari Pennanen. See [third-party licenses](THIRD-PARTY-LICENSES.md).

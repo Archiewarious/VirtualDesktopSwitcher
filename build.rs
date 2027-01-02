@@ -29,7 +29,7 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Virtual Desktop Switcher"
       VALUE "FileVersion", "{version}"
-      VALUE "LegalCopyright", "(c) 2026 Archiewarious, PolyForm Noncommercial 1.0.0"
+      VALUE "LegalCopyright", "(c) 2026 Archiewarious, MIT License"
       VALUE "OriginalFilename", "VirtualDesktopSwitcher.exe"
       VALUE "ProductName", "Virtual Desktop Switcher"
       VALUE "ProductVersion", "{version}"

@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 While the version is `0.x`, the project is in early development and anything may change.
 
+## [Unreleased]
+
+### Changed
+- License changed from PolyForm Noncommercial 1.0.0 back to MIT.
+
 ## [0.9.0-beta] - 2027-01-02
 
 ### Added
