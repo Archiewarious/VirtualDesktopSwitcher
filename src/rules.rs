@@ -3,9 +3,10 @@
 //! О новых окнах сообщает сама Windows (так же их узнаёт панель задач), опроса нет.
 //! Правило действует на первое окно программы и на те, что открылись сразу за ним:
 //! второе окно браузера, открытое позже, остаётся там, где его открыли.
+//! Если правила нет, программа возвращается туда, где стояла до перезагрузки (places.rs).
 use crate::config::{self, Rule};
 use crate::win::{is_program_window, main_window, process_of, top_windows};
-use crate::{desktops, hotkeys, overlay, TIMER_RULES};
+use crate::{desktops, hotkeys, overlay, places, settings, TIMER_RULES};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -28,8 +29,8 @@ const MAX_TRIES: u32 = 50;
 struct Pending {
     hwnd: HWND,
     tries: u32,
-    /// правило, когда программа уже опознана
-    rule: Option<Rule>,
+    /// название и стол, когда программа уже опознана
+    target: Option<(String, u32)>,
 }
 
 thread_local! {
@@ -46,9 +47,27 @@ pub fn shell_message() -> u32 {
     MSG.with(|msg| *msg)
 }
 
+/// Сразу после входа в Windows часть программ могла открыться раньше нас
+pub fn start(after_sign_in: bool) {
+    apply();
+    if !after_sign_in || !WATCHING.get() {
+        return;
+    }
+    let open: Vec<HWND> = top_windows().into_iter().filter(|hwnd| is_program_window(*hwnd)).collect();
+    STARTED.with_borrow_mut(|started| {
+        let names = open.iter().filter_map(|hwnd| exe_of(*hwnd));
+        started.extend(names.map(|exe| (exe.to_lowercase(), Instant::now())));
+    });
+    PENDING.with_borrow_mut(|list| {
+        list.extend(open.into_iter().map(|hwnd| Pending { hwnd, tries: 0, target: None }));
+    });
+    on_timer();
+}
+
 /// Начать или закончить следить за окнами по текущим настройкам
 pub fn apply() {
-    let wanted = !config::rules().is_empty() && !hotkeys::is_paused();
+    places::schedule();
+    let wanted = (config::get().remember || !config::rules().is_empty()) && !hotkeys::is_paused();
     if wanted == WATCHING.replace(wanted) {
         return;
     }
@@ -64,7 +83,14 @@ pub fn apply() {
 }
 
 pub fn on_shell_event(event: usize, hwnd: HWND) {
-    if event as u32 != HSHELL_WINDOWCREATED || !WATCHING.get() {
+    if !WATCHING.get() {
+        return;
+    }
+    // у полноэкранных окон к коду события добавлен старший бит
+    if let HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED | HSHELL_WINDOWACTIVATED = event as u32 & 0x7FFF {
+        places::schedule();
+    }
+    if event as u32 != HSHELL_WINDOWCREATED {
         return;
     }
     let is_new = KNOWN.with_borrow_mut(|known| {
@@ -74,7 +100,7 @@ pub fn on_shell_event(event: usize, hwnd: HWND) {
         known.insert(hwnd.0 as isize)
     });
     if is_new {
-        PENDING.with_borrow_mut(|list| list.push(Pending { hwnd, tries: 0, rule: None }));
+        PENDING.with_borrow_mut(|list| list.push(Pending { hwnd, tries: 0, target: None }));
         on_timer();
     }
 }
@@ -95,6 +121,10 @@ pub fn on_timer() {
     PENDING.with_borrow_mut(|list| list.extend(waiting));
 }
 
+pub fn is_moving_windows() -> bool {
+    PENDING.with_borrow(|list| !list.is_empty())
+}
+
 /// None — с окном закончили
 fn handle(mut pending: Pending) -> Option<Pending> {
     let hwnd = pending.hwnd;
@@ -102,19 +132,24 @@ fn handle(mut pending: Pending) -> Option<Pending> {
     if pending.tries > MAX_TRIES || !unsafe { IsWindow(hwnd) }.as_bool() {
         return None;
     }
-    if pending.rule.is_none() {
-        let Some(exe) = exe_of(hwnd) else { return Some(pending) };
-        let rule = config::rules().into_iter().find(|rule| rule.exe.eq_ignore_ascii_case(&exe))?;
+    if pending.target.is_none() {
+        let Some(path) = path_of(hwnd) else { return Some(pending) };
+        let exe = file_name(&path)?;
+        let rule = config::rules().into_iter().find(|rule| rule.exe.eq_ignore_ascii_case(&exe));
+        let target = match rule {
+            Some(rule) => (rule.name, rule.desktop),
+            None => places::of(&exe).map(|desktop| (program_name(&path, &exe), desktop))?,
+        };
         if !is_starting(&exe, hwnd) {
             return None;
         }
-        pending.rule = Some(rule);
+        pending.target = Some(target);
     }
-    let rule = pending.rule.as_ref()?;
-    match desktops::send_new_window(hwnd, rule.desktop) {
+    let (name, desktop) = pending.target.as_ref()?;
+    match desktops::send_new_window(hwnd, *desktop) {
         Ok(moved) => {
             if moved {
-                overlay::show_message(&format!("{} — стол {}", rule.name, rule.desktop + 1));
+                overlay::show_message(&format!("{name} — стол {}", desktop + 1));
             }
             None
         }
@@ -122,10 +157,10 @@ fn handle(mut pending: Pending) -> Option<Pending> {
     }
 }
 
-/// Программа только запускается: других окон у неё нет или первое открылось недавно
+/// Программа только запускается: других окон у неё нет или первое открылось недавно.
+/// Заставка не в счёт: пока нет сети, она может висеть долго
 fn is_starting(exe: &str, hwnd: HWND) -> bool {
-    let same = |other: &HWND| exe_of(*other).is_some_and(|name| name.eq_ignore_ascii_case(exe));
-    let first = !top_windows().iter().any(|other| *other != hwnd && is_program_window(*other) && same(other));
+    let first = !windows_of(exe).any(|other| other != hwnd && is_resizable(other));
     STARTED.with_borrow_mut(|started| {
         let key = exe.to_lowercase();
         if first {
@@ -140,7 +175,43 @@ fn is_starting(exe: &str, hwnd: HWND) -> bool {
     })
 }
 
+/// Человек поставил окно на стол: дальше программа открывается там
+pub fn settle(hwnd: HWND, desktop: u32) {
+    places::schedule();
+    if !config::get().remember {
+        return;
+    }
+    let Some(path) = path_of(hwnd) else { return };
+    let Some(exe) = file_name(&path).filter(|exe| !places::has_no_place(exe)) else { return };
+    let mut rules = config::rules();
+    let known = rules.iter().position(|rule| rule.exe.eq_ignore_ascii_case(&exe));
+    if known.is_some_and(|index| rules[index].desktop == desktop) {
+        return;
+    }
+    // остальные окна программы на других столах — общего стола у неё нет
+    let elsewhere = |other| desktops::desktop_of(other).is_some_and(|n| n != desktop);
+    if windows_of(&exe).any(|other| other != hwnd && elsewhere(other)) {
+        return;
+    }
+    match known {
+        Some(index) => rules[index].desktop = desktop,
+        None => rules.push(Rule { name: program_name(&path, &exe), exe, desktop }),
+    }
+    config::set_rules(rules);
+    apply();
+    settings::on_rules_changed();
+}
+
 // ---- Открытые программы ----
+
+fn windows_of(exe: &str) -> impl Iterator<Item = HWND> + '_ {
+    let same = move |hwnd: &HWND| exe_of(*hwnd).is_some_and(|name| name.eq_ignore_ascii_case(exe));
+    top_windows().into_iter().filter(|hwnd| is_program_window(*hwnd)).filter(same)
+}
+
+fn is_resizable(hwnd: HWND) -> bool {
+    unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 }
+}
 
 /// Открытые сейчас программы: для каждой — правило «открываться там, где она сейчас»
 pub fn open_programs() -> Vec<Rule> {
@@ -156,14 +227,13 @@ pub fn open_programs() -> Vec<Rule> {
         }
         // у спрятанных системных окон стола нет
         let Some(desktop) = desktops::desktop_of(hwnd) else { continue };
-        let name = description(&path).unwrap_or_else(|| exe.trim_end_matches(".exe").to_string());
-        list.push(Rule { exe, name, desktop });
+        list.push(Rule { name: program_name(&path, &exe), exe, desktop });
     }
     list.sort_by_key(|rule| rule.name.to_lowercase());
     list
 }
 
-fn exe_of(hwnd: HWND) -> Option<String> {
+pub fn exe_of(hwnd: HWND) -> Option<String> {
     file_name(&path_of(hwnd)?)
 }
 
@@ -192,6 +262,10 @@ fn process_path(pid: u32) -> Option<PathBuf> {
         read.ok()?;
         Some(PathBuf::from(String::from_utf16_lossy(&buffer[..len as usize])))
     }
+}
+
+fn program_name(path: &Path, exe: &str) -> String {
+    description(path).unwrap_or_else(|| exe.trim_end_matches(".exe").to_string())
 }
 
 /// Название программы из сведений о файле, например «Telegram Desktop»

@@ -1,7 +1,7 @@
 //! Переключение столов, перенос окон и возврат фокуса.
 use crate::hotkeys::Action;
 use crate::win::main_window;
-use crate::{config, overlay, overview, rename, reorder, tray, TIMER_FOCUS, WM_DESKTOPS_CHANGED};
+use crate::{config, overlay, overview, rename, reorder, rules, tray, TIMER_FOCUS, WM_DESKTOPS_CHANGED};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -259,7 +259,12 @@ pub fn go_to_window(hwnd: HWND, n: u32) {
 
 /// Перенести любое окно; `n` сразу за последним столом — на новый стол
 pub fn move_to(hwnd: HWND, n: u32) -> bool {
-    (n < count() || winvd::create_desktop().is_ok()) && winvd::move_window_to_desktop(n, &hwnd).is_ok()
+    let moved =
+        (n < count() || winvd::create_desktop().is_ok()) && winvd::move_window_to_desktop(n, &hwnd).is_ok();
+    if moved {
+        rules::settle(hwnd, n);
+    }
+    moved
 }
 
 /// Вернуть фокус окну, с которым работали на этом столе
@@ -306,6 +311,7 @@ fn move_window(cur: u32, n: u32) {
     if ensure_desktop(n) {
         let _ = winvd::move_window_to_desktop(n, &hwnd);
         LAST_MOVED.set(Some(hwnd));
+        rules::settle(hwnd, n);
     }
 }
 
@@ -315,6 +321,7 @@ fn recall(cur: u32) {
         let _ = winvd::move_window_to_desktop(cur, &hwnd);
         LAST_MOVED.set(None);
         focus(hwnd, cur);
+        rules::settle(hwnd, cur);
     }
 }
 
@@ -334,6 +341,7 @@ fn move_and_follow(cur: u32, n: u32) {
     }
     arrive(n);
     focus(hwnd, n);
+    rules::settle(hwnd, n);
 }
 
 /// Отправить только что открытое окно на его стол. Ok(false) — оно уже там или стола нет,

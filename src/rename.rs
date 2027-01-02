@@ -1,6 +1,6 @@
 //! Маленькое окно с одним полем: название текущего стола.
 use crate::paint::{paint_window, rect, Font, Theme};
-use crate::win::{create_window, place_on_screen, register_class, use_dark_title};
+use crate::win::{create_window, main_window, place_on_screen, register_class, use_dark_title};
 use crate::{desktops, overlay};
 use std::cell::RefCell;
 use windows::core::{w, GUID};
@@ -43,7 +43,7 @@ pub fn show(number: u32, desktop: GUID) {
     register_class(class, Some(window_proc));
     let (place, scale) = place_on_screen(WIDTH, HEIGHT, STYLE);
     let hwnd =
-        create_window(WS_EX_TOPMOST, class, &format!("Название стола {}", number + 1), STYLE, place, None, 0);
+        create_window(WS_EX_TOPMOST, class, &format!("Название стола {}", number + 1), STYLE, place, Some(main_window()), 0);
     let theme = Theme::current();
     use_dark_title(hwnd, theme.dark);
     let px = |value: f32| (value * scale).round() as i32;

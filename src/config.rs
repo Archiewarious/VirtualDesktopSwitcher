@@ -3,6 +3,7 @@ use crate::hotkeys::{ALT, CTRL, SHIFT, SINGLE, WIN};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 
 /// Сочетание клавиш; key = 0 — не задано
@@ -38,6 +39,8 @@ pub struct Config {
     pub wrap: bool,
     /// колесо над панелью задач листает столы
     pub wheel: bool,
+    /// помнить, на каком столе стоит каждая программа
+    pub remember: bool,
     pub tray_number: bool,
     pub theme: ThemeChoice,
 }
@@ -67,13 +70,16 @@ pub const DEFAULT: Config = Config {
     create_missing: false,
     wrap: false,
     wheel: false,
+    remember: true,
     tray_number: true,
     theme: ThemeChoice::System,
 };
 
+const FILE: &str = "settings.ini";
+
 thread_local! {
-    static CONFIG: Cell<Config> = Cell::new(parse(&load()));
-    static RULES: RefCell<Vec<Rule>> = RefCell::new(parse_rules(&load()));
+    static CONFIG: Cell<Config> = Cell::new(parse(&read(FILE)));
+    static RULES: RefCell<Vec<Rule>> = RefCell::new(parse_rules(&read(FILE)));
 }
 
 pub fn get() -> Config {
@@ -84,7 +90,7 @@ pub fn get() -> Config {
 pub fn set(config: Config) {
     let rules = rules();
     CONFIG.set(config);
-    save(&to_ini(&config, &rules));
+    write(FILE, &to_ini(&config, &rules));
 }
 
 pub fn rules() -> Vec<Rule> {
@@ -92,24 +98,27 @@ pub fn rules() -> Vec<Rule> {
 }
 
 pub fn set_rules(rules: Vec<Rule>) {
-    save(&to_ini(&get(), &rules));
+    write(FILE, &to_ini(&get(), &rules));
     RULES.set(rules);
 }
 
-fn save(text: &str) {
-    // через временный файл: обрыв питания не оставит половину настроек
-    let temp = path().with_extension("tmp");
-    if fs::write(&temp, text).is_ok() {
-        let _ = fs::rename(&temp, path());
+// ---- Файлы рядом с exe ----
+
+pub fn write(name: &str, text: &str) {
+    // через временный файл, дождавшись диска: обрыв питания не оставит половину настроек
+    let temp = path(name).with_extension("tmp");
+    let write = |mut file: fs::File| file.write_all(text.as_bytes()).and_then(|_| file.sync_all());
+    if fs::File::create(&temp).and_then(write).is_ok() {
+        let _ = fs::rename(&temp, path(name));
     }
 }
 
-fn path() -> PathBuf {
-    std::env::current_exe().unwrap_or_default().with_file_name("settings.ini")
+pub fn read(name: &str) -> String {
+    decode(&fs::read(path(name)).unwrap_or_default())
 }
 
-fn load() -> String {
-    decode(&fs::read(path()).unwrap_or_default())
+fn path(name: &str) -> PathBuf {
+    std::env::current_exe().unwrap_or_default().with_file_name(name)
 }
 
 /// Версия 0.1 на AutoHotkey могла записать файл в UTF-16
@@ -171,6 +180,7 @@ fn parse(text: &str) -> Config {
         create_missing: flag("CreateMissing", DEFAULT.create_missing),
         wrap: flag("Wrap", DEFAULT.wrap),
         wheel: flag("Wheel", DEFAULT.wheel),
+        remember: flag("Remember", DEFAULT.remember),
         tray_number: flag("TrayNumber", DEFAULT.tray_number),
         theme: match text("Theme") {
             "dark" => ThemeChoice::Dark,
@@ -240,6 +250,7 @@ fn to_ini(c: &Config, rules: &[Rule]) -> String {
             ("CreateMissing", on(c.create_missing)),
             ("Wrap", on(c.wrap)),
             ("Wheel", on(c.wheel)),
+            ("Remember", on(c.remember)),
             ("TrayNumber", on(c.tray_number)),
             ("Theme", theme.to_string()),
         ],
@@ -268,6 +279,7 @@ mod tests {
             create_missing: true,
             wrap: true,
             wheel: true,
+            remember: false,
             tray_number: false,
             theme: ThemeChoice::Light,
             ..DEFAULT

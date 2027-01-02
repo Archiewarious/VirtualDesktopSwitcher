@@ -5,6 +5,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 While the version is `0.x`, the project is in early development and anything may change.
 
+## [0.6.0-beta] - 2027-01-02
+
+### Added
+- Remembers which desktop each program is on. After a restart or a power cut
+  programs open on the same desktops. Can be turned off on the Programs page.
+- A window moved to another desktop, with a hotkey or in the overview, makes a rule:
+  the program always opens there from now on. File Explorer is never remembered.
+
+### Changed
+- The settings window no longer appears on the taskbar, only the tray icon stays.
+
+### Fixed
+- A program with a long splash screen could open on the wrong desktop.
+- Windows that open at sign-in before the switcher starts now also go to their desktops.
+
 ## [0.5.0-beta] - 2027-01-02
 
 ### Added
@@ -111,6 +126,7 @@ First public beta release. (0.1.0-beta was pulled before use — it crashed with
   desktop) no longer crashes with "Target window not found" — the move is
   simply skipped.
 
+[0.6.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.6.0-beta
 [0.5.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.5.0-beta
 [0.4.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.4.0-beta
 [0.3.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.3.0-beta

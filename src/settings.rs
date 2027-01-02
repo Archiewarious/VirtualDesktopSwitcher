@@ -6,7 +6,7 @@ use crate::config::{self, Config, Hotkey, ThemeChoice, DEFAULT};
 use crate::hotkeys::{self, key_index, Action, ALT, CTRL, SHIFT, WIN};
 use crate::menu::{self, Entry};
 use crate::paint::{mix, paint_window, rect, Canvas, Color, Font, Rect, Theme};
-use crate::win::{create_window, message_box, place_on_screen, register_class, use_dark_title};
+use crate::win::{create_window, main_window, message_box, place_on_screen, register_class, use_dark_title};
 use crate::{autostart, desktops, install, overlay, rules, wheel, APP_NAME};
 use std::cell::{Cell, RefCell};
 use windows::core::{w, HSTRING, PCWSTR};
@@ -43,6 +43,7 @@ enum Item {
     Wrap,
     Wheel,
     CreateMissing,
+    Remember,
     Open(Page),
     /// правило для программы, номер в общем списке
     Rule(usize),
@@ -64,7 +65,7 @@ fn row(item: Item, title: &str, hint: &str) -> Row {
 }
 
 /// Больше правил на экран не помещается, остальные — за кнопкой «Дальше»
-const RULES_ON_PAGE: usize = 6;
+const RULES_ON_PAGE: usize = 5;
 
 /// Главное — сразу, редкое — за кнопкой «Ещё настройки». Название стола, время показа
 /// и номер на значке меняются только в settings.ini
@@ -116,9 +117,11 @@ fn rows(page: Page, first_rule: usize) -> Vec<Row> {
             let fits = rules.len() <= RULES_ON_PAGE;
             let shown = if fits { RULES_ON_PAGE } else { RULES_ON_PAGE - 1 };
             let page = rules.iter().enumerate().skip(first_rule).take(shown);
-            let mut list: Vec<Row> = page.map(|(n, rule)| row(Item::Rule(n), &rule.name, "")).collect();
+            let mut list =
+                vec![row(Item::Remember, "Запоминать, где стоят окна", "После перезагрузки вернутся на свои столы")];
+            list.extend(page.map(|(n, rule)| row(Item::Rule(n), &rule.name, "")));
             if !fits {
-                let (from, to) = (first_rule + 1, first_rule + list.len());
+                let (from, to) = (first_rule + 1, first_rule + list.len() - 1);
                 list.push(row(Item::NextRules, &format!("Показаны {from}–{to} из {}", rules.len()), ""));
             }
             list
@@ -151,7 +154,7 @@ fn kind(item: Item) -> Kind {
         Item::Show => Kind::Choice(&[("Нет", 0), ("В центре", 1), ("У курсора", 2)]),
         Item::Size => Kind::Choice(&[("Обычный", 100), ("Крупный", 150), ("Огромный", 200)]),
         Item::Theme => Kind::Choice(&[("Авто", 0), ("Тёмное", 1), ("Светлое", 2)]),
-        Item::Autostart | Item::CreateMissing | Item::Wrap | Item::Wheel => Kind::Toggle,
+        Item::Autostart | Item::CreateMissing | Item::Wrap | Item::Wheel | Item::Remember => Kind::Toggle,
         Item::Switch | Item::Move | Item::Follow | Item::Key(_) => Kind::Keys,
         Item::Open(_) => Kind::Link,
         Item::Rule(_) | Item::NextRules | Item::Turn | Item::Reset | Item::AddRule => Kind::Button,
@@ -298,23 +301,24 @@ fn control_size(item: Item, row_height: f32) -> (f32, f32) {
 
 const WINDOW_CLASS: PCWSTR = w!("VirtualDesktopSwitcherSettings");
 const CONTROL_CLASS: PCWSTR = w!("VirtualDesktopSwitcherControl");
-const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
+// без кнопки «Свернуть»: окна нет на панели задач, и сворачивать его некуда
+const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_CAPTION.0 | WS_SYSMENU.0);
 
 pub fn show_window() {
-    if let Some(hwnd) = window() {
-        unsafe {
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(hwnd);
+    match window() {
+        // осталось на другом столе — открыть заново на этом
+        Some(hwnd) if desktops::is_cloaked(hwnd) => close_window(),
+        Some(hwnd) => {
+            let _ = unsafe { SetForegroundWindow(hwnd) };
+            return;
         }
-        return;
+        None => {}
     }
     register_class(WINDOW_CLASS, Some(window_proc));
     register_class(CONTROL_CLASS, Some(control_proc));
     unsafe {
         let (place, scale) = place_on_screen(WIDTH, HEIGHT, STYLE);
-        let hwnd = create_window(WINDOW_EX_STYLE(0), WINDOW_CLASS, "", STYLE, place, None, 0);
+        let hwnd = create_window(WINDOW_EX_STYLE(0), WINDOW_CLASS, "", STYLE, place, Some(main_window()), 0);
         STATE.set(Some(State {
             hwnd,
             scale,
@@ -465,6 +469,7 @@ fn is_on(item: Item) -> bool {
         Item::CreateMissing => config::get().create_missing,
         Item::Wrap => config::get().wrap,
         Item::Wheel => config::get().wheel,
+        Item::Remember => config::get().remember,
         Item::Autostart => STATE.with_borrow(|state| state.as_ref().is_some_and(|state| state.autostart)),
         _ => false,
     }
@@ -486,6 +491,7 @@ fn apply(config: Config) {
     config::set(config);
     hotkeys::apply();
     wheel::apply();
+    rules::apply();
     refresh();
     let look = |c: Config| (c.overlay, c.overlay_size, c.overlay_at_cursor);
     if look(old) != look(config) {
@@ -496,12 +502,13 @@ fn apply(config: Config) {
 
 fn toggle(item: Item) {
     match item {
-        Item::CreateMissing | Item::Wrap | Item::Wheel => {
+        Item::CreateMissing | Item::Wrap | Item::Wheel | Item::Remember => {
             let mut c = config::get();
             match item {
                 Item::CreateMissing => c.create_missing ^= true,
                 Item::Wrap => c.wrap ^= true,
-                _ => c.wheel ^= true,
+                Item::Wheel => c.wheel ^= true,
+                _ => c.remember ^= true,
             }
             apply(c);
         }
@@ -594,7 +601,6 @@ fn reset() {
         return;
     }
     config::set_rules(Vec::new());
-    rules::apply();
     apply(DEFAULT);
     set_note(Some(Note { item: Item::Reset, text: "Готово", error: false }));
     repaint();
@@ -645,9 +651,20 @@ fn add_rule(button: HWND) {
 }
 
 fn save_rules(list: Vec<config::Rule>) {
-    let count = list.len();
     config::set_rules(list);
     rules::apply();
+    show_rules();
+}
+
+/// Правило появилось или изменилось без участия этого окна
+pub fn on_rules_changed() {
+    if STATE.with_borrow(|state| state.as_ref().is_some_and(|state| state.page == Page::Programs)) {
+        show_rules();
+    }
+}
+
+fn show_rules() {
+    let count = config::rules().len();
     STATE.with_borrow_mut(|state| {
         if let Some(state) = state {
             if count <= RULES_ON_PAGE || state.first_rule >= count {
@@ -827,8 +844,8 @@ fn draw_window(canvas: &mut Canvas, state: &State) {
         };
         draw_title(canvas, state, place(MARGIN, y, w, height), &row.title, hint, color);
     }
-    if rows.is_empty() {
-        let lines = ["Программа может всегда открываться на своём столе.", "Запустите её, нажмите «Добавить» и выберите из списка."];
+    if state.page == Page::Programs && rows.len() == 1 {
+        let lines = ["Программа может всегда открываться на своём столе.", "Перетащите её окно в обзоре столов или нажмите «Добавить»."];
         for (index, line) in lines.iter().enumerate() {
             let area = place(MARGIN, TOP + 130.0 + 28.0 * index as f32, WIDTH - 2.0 * MARGIN, 28.0);
             canvas.text(line, area, &state.fonts.text, t.dim, CENTER);

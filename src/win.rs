@@ -39,7 +39,8 @@ pub fn register_class(name: PCWSTR, proc: WNDPROC) {
     }
 }
 
-/// Прямоугольник — (x, y, ширина, высота)
+/// Прямоугольник — (x, y, ширина, высота). Обычное окно с родителем `main_window()`
+/// не появляется на панели задач
 pub fn create_window(
     ex_style: WINDOW_EX_STYLE,
     class: PCWSTR,

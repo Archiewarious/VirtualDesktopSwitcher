@@ -1,0 +1,211 @@
+//! Память расстановки: на каком столе стоит каждая открытая программа.
+//!
+//! После перезагрузки программы открываются на тех же столах. Запись обновляется сама, когда
+//! окна открывают, закрывают и переносят, поэтому переживает и внезапное отключение питания.
+//! В places.ini хранятся только имена файлов программ и номера столов.
+use crate::win::{is_program_window, main_window, process_of, top_windows};
+use crate::{config, desktops, rules, TIMER_PLACES};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::{Duration, Instant};
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+
+const FILE: &str = "places.ini";
+/// Пауза перед записью: окно могут открыть и тут же перенести
+const DELAY_MS: u32 = 3000;
+/// Место закрытой программы забывается не сразу: при выключении Windows закрывает их по одной,
+/// а после обновления программа сама запускается заново
+const GRACE: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct Places {
+    /// программа -> стол. Если её окна на разных столах, записи нет
+    desks: BTreeMap<String, u32>,
+    /// программы, которые уже открывались с тех пор, как мы работаем
+    seen: HashSet<String>,
+    /// когда заметили, что программа закрыта
+    gone: HashMap<String, Instant>,
+}
+
+thread_local! {
+    static PLACES: RefCell<Places> =
+        RefCell::new(Places { desks: parse(&config::read(FILE)), ..Default::default() });
+    static SCHEDULED: Cell<bool> = const { Cell::new(false) };
+    static FROZEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Папки открывают где угодно и ненадолго, своего стола у Проводника нет
+pub fn has_no_place(exe: &str) -> bool {
+    exe.eq_ignore_ascii_case("explorer.exe")
+}
+
+/// Где программа стояла в последний раз
+pub fn of(exe: &str) -> Option<u32> {
+    if !config::get().remember {
+        return None;
+    }
+    PLACES.with_borrow(|places| places.of(&exe.to_lowercase(), Instant::now()))
+}
+
+/// Окна могли измениться — скоро записать, где они стоят
+pub fn schedule() {
+    if config::get().remember && !SCHEDULED.replace(true) {
+        unsafe { SetTimer(main_window(), TIMER_PLACES, DELAY_MS, None) };
+    }
+}
+
+pub fn on_timer() {
+    let _ = unsafe { KillTimer(main_window(), TIMER_PLACES) };
+    SCHEDULED.set(false);
+    if rules::is_moving_windows() {
+        schedule();
+    } else if !FROZEN.get() {
+        record();
+    }
+}
+
+/// Windows завершает работу: окна сейчас закроет она, а не человек
+pub fn freeze(on: bool) {
+    FROZEN.set(on);
+}
+
+fn record() {
+    // сначала спрашиваем Windows: пока она отвечает, сюда приходят сообщения
+    let current = desktops::known_current();
+    let windows = top_windows();
+    let mut open: HashMap<String, Vec<u32>> = HashMap::new();
+    for &hwnd in windows.iter().filter(|hwnd| is_program_window(**hwnd)) {
+        if process_of(hwnd) == std::process::id() {
+            continue;
+        }
+        let Some(exe) = rules::exe_of(hwnd).filter(|exe| !has_no_place(exe)) else { continue };
+        let desks = open.entry(exe.to_lowercase()).or_default();
+        // спрятанное на своём же столе — «призрак», на экране его нет
+        let desktop = desktops::desktop_of(hwnd)
+            .filter(|desktop| Some(*desktop) != current || !desktops::is_cloaked(hwnd));
+        desks.extend(desktop);
+    }
+    let missing = PLACES.with_borrow(|places| places.desks.keys().any(|exe| !open.contains_key(exe)));
+    // программа в трее закрыла окно, но работает
+    let running: HashSet<String> = if missing {
+        windows.iter().filter_map(|hwnd| rules::exe_of(*hwnd)).map(|exe| exe.to_lowercase()).collect()
+    } else {
+        HashSet::new()
+    };
+    let changed = PLACES.with_borrow_mut(|places| {
+        let old = places.desks.clone();
+        places.update(&open, &running, Instant::now());
+        (places.desks != old).then(|| to_ini(&places.desks))
+    });
+    if let Some(text) = changed {
+        config::write(FILE, &text);
+    }
+}
+
+impl Places {
+    fn is_forgotten(&self, exe: &str, now: Instant) -> bool {
+        self.gone.get(exe).is_some_and(|since| now.duration_since(*since) >= GRACE)
+    }
+
+    fn of(&self, exe: &str, now: Instant) -> Option<u32> {
+        self.desks.get(exe).copied().filter(|_| !self.is_forgotten(exe, now))
+    }
+
+    /// `open` — столы видимых окон каждой программы; пусто — Windows не сказала, где они
+    fn update(&mut self, open: &HashMap<String, Vec<u32>>, running: &HashSet<String>, now: Instant) {
+        for (exe, desks) in open {
+            self.seen.insert(exe.clone());
+            match desks.as_slice() {
+                [] => {}
+                [first, rest @ ..] if rest.iter().all(|desk| desk == first) => {
+                    self.desks.insert(exe.clone(), *first);
+                }
+                _ => {
+                    self.desks.remove(exe);
+                }
+            }
+        }
+        for exe in self.desks.keys() {
+            if open.contains_key(exe) || running.contains(exe) {
+                self.gone.remove(exe);
+            } else if self.seen.contains(exe) {
+                // ещё не открытые после перезагрузки остаются в записи
+                self.gone.entry(exe.clone()).or_insert(now);
+            }
+        }
+        let forgotten: Vec<String> =
+            self.desks.keys().filter(|exe| self.is_forgotten(exe, now)).cloned().collect();
+        for exe in forgotten {
+            self.desks.remove(&exe);
+            self.gone.remove(&exe);
+        }
+    }
+}
+
+/// «telegram.exe=1»: программа и номер стола с единицы
+fn to_ini(desks: &BTreeMap<String, u32>) -> String {
+    desks.iter().map(|(exe, desk)| format!("{exe}={}\r\n", desk + 1)).collect()
+}
+
+fn parse(text: &str) -> BTreeMap<String, u32> {
+    let line = |line: &str| {
+        // в имени файла тоже бывает «=»
+        let (exe, desk) = line.rsplit_once('=')?;
+        Some((exe.trim().to_lowercase(), desk.trim().parse::<u32>().ok()?.checked_sub(1)?))
+    };
+    text.lines().filter_map(line).filter(|(exe, _)| !exe.is_empty()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open(list: &[(&str, &[u32])]) -> HashMap<String, Vec<u32>> {
+        list.iter().map(|(exe, desks)| (exe.to_string(), desks.to_vec())).collect()
+    }
+
+    fn loaded(text: &str) -> Places {
+        Places { desks: parse(text), ..Default::default() }
+    }
+
+    #[test]
+    fn saved_places_read_back() {
+        let desks = parse("Telegram.exe=1\r\na=b.exe=3\r\n=2\r\nbad.exe=0\r\nbad.exe=x\r\nнет");
+        assert_eq!(desks, BTreeMap::from([("telegram.exe".into(), 0), ("a=b.exe".into(), 2)]));
+        assert_eq!(parse(&to_ini(&desks)), desks);
+    }
+
+    #[test]
+    fn programs_not_opened_after_restart_keep_their_desktops() {
+        let (mut places, now) = (loaded("a.exe=1\nb.exe=3"), Instant::now());
+        places.update(&open(&[("a.exe", &[0])]), &HashSet::new(), now);
+        places.update(&open(&[("a.exe", &[4])]), &HashSet::new(), now + GRACE * 100);
+        assert_eq!(places.desks, parse("a.exe=5\nb.exe=3"));
+    }
+
+    #[test]
+    fn closed_program_is_forgotten_after_a_minute() {
+        let (mut places, now) = (Places::default(), Instant::now());
+        places.update(&open(&[("a.exe", &[2, 2])]), &HashSet::new(), now);
+        assert_eq!(places.of("a.exe", now), Some(2));
+        // окна нет, но программа осталась в трее
+        places.update(&open(&[]), &HashSet::from(["a.exe".into()]), now);
+        places.update(&open(&[]), &HashSet::new(), now + GRACE * 2);
+        assert_eq!(places.of("a.exe", now + GRACE * 2), Some(2));
+        assert_eq!(places.of("a.exe", now + GRACE * 3), None);
+        places.update(&open(&[]), &HashSet::new(), now + GRACE * 3);
+        assert!(places.desks.is_empty());
+        places.update(&open(&[("a.exe", &[1])]), &HashSet::new(), now + GRACE * 4);
+        assert_eq!(places.of("a.exe", now + GRACE * 4), Some(1));
+    }
+
+    #[test]
+    fn unknown_and_different_desktops() {
+        let (mut places, now) = (loaded("a.exe=2\nb.exe=2"), Instant::now());
+        // Explorer перезапускается и не отвечает, где окна
+        places.update(&open(&[("a.exe", &[]), ("b.exe", &[])]), &HashSet::new(), now);
+        assert_eq!(places.desks, parse("a.exe=2\nb.exe=2"));
+        places.update(&open(&[("a.exe", &[1, 3]), ("b.exe", &[1])]), &HashSet::new(), now);
+        assert_eq!(places.desks, parse("b.exe=2"));
+    }
+}

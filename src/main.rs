@@ -17,6 +17,7 @@ mod menu;
 mod overlay;
 mod overview;
 mod paint;
+mod places;
 mod rename;
 mod reorder;
 mod rules;
@@ -56,6 +57,7 @@ pub const TIMER_FOCUS: usize = 1;
 pub const TIMER_OVERLAY: usize = 2;
 const TIMER_CONNECT: usize = 3;
 pub const TIMER_RULES: usize = 4;
+pub const TIMER_PLACES: usize = 5;
 
 /// Сообщения главного окна
 pub const WM_TRAY: u32 = WM_APP;
@@ -108,7 +110,7 @@ fn run(arg: &str) {
         init_com();
         connect();
         desktops::start_watching();
-        rules::apply();
+        rules::start(arg == AUTOSTART_ARG);
         wheel::apply();
         overlay::warm_up();
         if arg == WELCOME_ARG {
@@ -164,9 +166,13 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             TIMER_OVERLAY => overlay::on_timer(),
             TIMER_CONNECT => connect(),
             TIMER_RULES => rules::on_timer(),
+            TIMER_PLACES => places::on_timer(),
             _ => {}
         },
-        WM_DESKTOPS_CHANGED => desktops::sync(),
+        WM_DESKTOPS_CHANGED => {
+            desktops::sync();
+            places::schedule();
+        }
         WM_WHEEL => wheel::on_wheel(lp.0 as i32),
         WM_TRAY => tray::on_event(lp.0 as u32),
         WM_SHOW_SETTINGS => {
@@ -178,6 +184,12 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             tray::refresh_icon();
             settings::refresh();
         }
+        WM_QUERYENDSESSION => {
+            places::freeze(true);
+            return LRESULT(1);
+        }
+        // 0 — выключение отменили
+        WM_ENDSESSION => places::freeze(wp.0 != 0),
         WM_CLOSE => quit(),
         _ if msg == tray::taskbar_created_message() => connect(),
         _ if msg == rules::shell_message() => rules::on_shell_event(wp.0, HWND(lp.0 as _)),

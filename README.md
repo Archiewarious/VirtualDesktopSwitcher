@@ -26,7 +26,8 @@ Any combination can be changed in the settings. These actions have no keys until
 ## What else it does
 
 - Shows all desktops on one screen with live pictures of their windows. Click a desktop or a window to go there, drag a window to move it to another desktop or to a new one. Arrows, Enter, digits and Esc work too. Open it with a hotkey or from the tray menu.
-- Opens programs on their own desktops: for example, Telegram always on desktop 3. The rule applies when the program starts; windows you open later stay where you opened them.
+- Opens programs on their own desktops: for example, Telegram always on desktop 3. Move its window there with a hotkey or in the overview, or pick the desktop in the settings. The rule applies when the program starts; windows you open later stay where you opened them.
+- Remembers which desktop each program is on and brings them back after a restart or a power cut. A program whose windows are on different desktops is left alone, and so is File Explorer.
 - Switches desktops with the mouse wheel over the taskbar (off by default).
 - Goes around in a circle: after the last desktop comes the first one (off by default).
 - Shows the desktop number on screen for a moment, with the desktop name if you gave it one. It can appear in the center or next to the cursor, in three sizes.
@@ -98,7 +99,8 @@ Desktop switching is built on [winvd](https://github.com/Ciantic/VirtualDesktopA
 ## Что ещё умеет
 
 - Показывает все столы на одном экране с живыми картинками окон. Щелчок по столу или окну переходит туда, окно можно перетащить на другой стол или на новый. Работают и стрелки, Enter, цифры, Esc. Открывается клавишей или из меню значка.
-- Открывает программы на своих столах: например, Telegram всегда на столе 3. Правило действует при запуске программы, окна, открытые позже, остаются там, где их открыли.
+- Открывает программы на своих столах: например, Telegram всегда на столе 3. Перенесите его окно туда клавишами или в обзоре либо выберите стол в настройках. Правило действует при запуске программы, окна, открытые позже, остаются там, где их открыли.
+- Помнит, на каком столе стоит каждая программа, и возвращает их туда после перезагрузки или отключения света. Программы, у которых окна на разных столах, и папки Проводника не трогает.
 - Листает столы колесом мыши над панелью задач (включается в настройках).
 - Листает по кругу: после последнего стола идёт первый (включается в настройках).
 - Ненадолго показывает номер стола на экране и его название, если оно задано. Показывать можно в центре или у курсора, размеров три.
