@@ -21,6 +21,14 @@ pub enum ThemeChoice {
     Light,
 }
 
+/// What to do after a restart with the programs that were open
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reopen {
+    Never,
+    Ask,
+    Always,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
     pub switch_mods: u32,
@@ -42,6 +50,7 @@ pub struct Config {
     pub wheel: bool,
     /// remember which desktop each program is on
     pub remember: bool,
+    pub reopen: Reopen,
     pub tray_number: bool,
     pub theme: ThemeChoice,
     pub language: Language,
@@ -80,6 +89,7 @@ pub const DEFAULT: Config = Config {
     wrap: false,
     wheel: false,
     remember: true,
+    reopen: Reopen::Ask,
     tray_number: true,
     theme: ThemeChoice::System,
     language: Language::System,
@@ -193,6 +203,11 @@ fn parse(text: &str) -> Config {
         wrap: flag("Wrap", DEFAULT.wrap),
         wheel: flag("Wheel", DEFAULT.wheel),
         remember: flag("Remember", DEFAULT.remember),
+        reopen: match text("Reopen") {
+            "no" => Reopen::Never,
+            "yes" => Reopen::Always,
+            _ => Reopen::Ask,
+        },
         tray_number: flag("TrayNumber", DEFAULT.tray_number),
         theme: match text("Theme") {
             "dark" => ThemeChoice::Dark,
@@ -243,6 +258,11 @@ fn to_ini(c: &Config, rules: &[Rule]) -> String {
         Language::English => "en",
         Language::Russian => "ru",
     };
+    let reopen = match c.reopen {
+        Reopen::Never => "no",
+        Reopen::Ask => "ask",
+        Reopen::Always => "yes",
+    };
     let on = |value: bool| (value as u8).to_string();
     let mut text = String::new();
     let mut section = |name: &str, rows: &[(&str, String)]| {
@@ -273,6 +293,7 @@ fn to_ini(c: &Config, rules: &[Rule]) -> String {
             ("Wrap", on(c.wrap)),
             ("Wheel", on(c.wheel)),
             ("Remember", on(c.remember)),
+            ("Reopen", reopen.to_string()),
             ("TrayNumber", on(c.tray_number)),
             ("Theme", theme.to_string()),
             ("Language", language.to_string()),
@@ -304,6 +325,7 @@ mod tests {
             wrap: true,
             wheel: true,
             remember: false,
+            reopen: Reopen::Always,
             tray_number: false,
             theme: ThemeChoice::Light,
             language: Language::Russian,

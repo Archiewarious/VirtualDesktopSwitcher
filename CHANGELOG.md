@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 While the version is `0.x`, the project is in early development and anything may change.
 
+## [0.9.0-beta] - 2027-01-02
+
+### Added
+- After a restart or a power cut a small window offers to open the programs that were open
+  before. One button starts them all, and each goes to its own desktop. In the settings it can
+  be made automatic or turned off.
+
 ## [0.8.0-beta] - 2027-01-02
 
 ### Added
@@ -157,6 +164,7 @@ First public beta release. (0.1.0-beta was pulled before use — it crashed with
   desktop) no longer crashes with "Target window not found" — the move is
   simply skipped.
 
+[0.9.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.9.0-beta
 [0.8.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.8.0-beta
 [0.7.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.7.0-beta
 [0.6.0-beta]: https://github.com/Archiewarious/VirtualDesktopSwitcher/releases/tag/v0.6.0-beta

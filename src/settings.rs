@@ -2,7 +2,7 @@
 //!
 //! Every switch and field is a separate child window: Tab, arrows and Space work, and a screen
 //! magnifier can see where the focus is.
-use crate::config::{self, Config, Hotkey, ThemeChoice, DEFAULT};
+use crate::config::{self, Config, Hotkey, Reopen, ThemeChoice, DEFAULT};
 use crate::hotkeys::{self, key_index, Action, ALT, CTRL, MASK_KEY, MODS_ONLY, SHIFT, WIN};
 use crate::lang::{fill, tr, Language};
 use crate::menu::{self, Entry};
@@ -46,6 +46,7 @@ enum Item {
     Wheel,
     CreateMissing,
     Remember,
+    Reopen,
     Open(Page),
     /// rule for a program, its number in the whole list
     Rule(usize),
@@ -121,10 +122,13 @@ fn rows(page: Page, first_rule: usize) -> Vec<Row> {
             let shown = if fits { RULES_ON_PAGE } else { RULES_ON_PAGE - 1 };
             let page = rules.iter().enumerate().skip(first_rule).take(shown);
             let mut list =
-                vec![row(Item::Remember, tr("Remember where windows are"), tr("After a restart they return to their desktops"))];
+                vec![
+                    row(Item::Remember, tr("Remember where windows are"), tr("After a restart they return to their desktops")),
+                    row(Item::Reopen, tr("After a restart"), tr("Open what was open before")),
+                ];
             list.extend(page.map(|(n, rule)| row(Item::Rule(n), &rule.name, "")));
             if !fits {
-                let (from, to) = (first_rule + 1, first_rule + list.len() - 1);
+                let (from, to) = (first_rule + 1, first_rule + list.len() - 2);
                 list.push(row(Item::NextRules, &fill("Shown {}–{} of {}", &[&from, &to, &rules.len()]), ""));
             }
             list
@@ -157,6 +161,7 @@ fn kind(item: Item) -> Kind {
         Item::Show => Kind::Choice([(tr("Off"), 0), (tr("Center"), 1), (tr("At pointer"), 2)]),
         Item::Size => Kind::Choice([(tr("Normal"), 100), (tr("Large"), 150), (tr("Huge"), 200)]),
         Item::Theme => Kind::Choice([(tr("Auto"), 0), (tr("Dark"), 1), (tr("Light"), 2)]),
+        Item::Reopen => Kind::Choice([(tr("No"), 0), (tr("Ask"), 1), (tr("Yes"), 2)]),
         Item::Language => Kind::Choice([(tr("Auto"), 0), ("English", 1), ("Русский", 2)]),
         Item::Autostart | Item::CreateMissing | Item::Wrap | Item::Wheel | Item::Remember => Kind::Toggle,
         Item::Switch | Item::Move | Item::Follow | Item::Key(_) => Kind::Keys,
@@ -494,6 +499,7 @@ fn chosen(item: Item) -> u32 {
         Item::Size => c.overlay_size,
         Item::Theme => c.theme as u32,
         Item::Language => c.language as u32,
+        Item::Reopen => c.reopen as u32,
         _ => 0,
     }
 }
@@ -558,6 +564,7 @@ fn choose(item: Item, index: usize) {
         Item::Theme => {
             c.theme = [ThemeChoice::System, ThemeChoice::Dark, ThemeChoice::Light][value as usize]
         }
+        Item::Reopen => c.reopen = [Reopen::Never, Reopen::Ask, Reopen::Always][value as usize],
         Item::Language => {
             c.language = [Language::System, Language::English, Language::Russian][value as usize]
         }
@@ -876,10 +883,10 @@ fn draw_window(canvas: &mut Canvas, state: &State) {
         };
         draw_title(canvas, state, place(MARGIN, y, w, height), &row.title, hint, color);
     }
-    if state.page == Page::Programs && rows.len() == 1 {
+    if state.page == Page::Programs && config::rules().is_empty() {
         let lines = [tr("A program can always open on its own desktop."), tr("Drag its window in the overview or press “Add”.")];
         for (index, line) in lines.iter().enumerate() {
-            let area = place(MARGIN, TOP + 130.0 + 28.0 * index as f32, WIDTH - 2.0 * MARGIN, 28.0);
+            let area = place(MARGIN, TOP + 190.0 + 28.0 * index as f32, WIDTH - 2.0 * MARGIN, 28.0);
             canvas.text(line, area, &state.fonts.text, t.dim, CENTER);
         }
     }

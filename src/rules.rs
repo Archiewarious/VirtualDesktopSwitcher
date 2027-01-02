@@ -68,7 +68,7 @@ pub fn start(after_sign_in: bool) {
 /// Start or stop watching windows according to the current settings
 pub fn apply() {
     places::schedule();
-    let wanted = (config::get().remember || !config::rules().is_empty()) && !hotkeys::is_paused();
+    let wanted = (places::is_recorded() || !config::rules().is_empty()) && !hotkeys::is_paused();
     if wanted == WATCHING.replace(wanted) {
         return;
     }
@@ -254,16 +254,20 @@ fn file_name(path: &Path) -> Option<String> {
 }
 
 fn path_of(hwnd: HWND) -> Option<PathBuf> {
-    let path = process_path(process_of(hwnd))?;
-    if file_name(&path)?.eq_ignore_ascii_case("ApplicationFrameHost.exe") {
-        // an app from the Store: the frame is shared by all of them, the program itself is inside
-        let inner = unsafe { FindWindowExW(hwnd, None, w!("Windows.UI.Core.CoreWindow"), None) }.ok()?;
-        return process_path(process_of(inner));
-    }
-    Some(path)
+    process_path(program_process(hwnd)?)
 }
 
-fn process_path(pid: u32) -> Option<PathBuf> {
+pub fn program_process(hwnd: HWND) -> Option<u32> {
+    let process = process_of(hwnd);
+    if file_name(&process_path(process)?)?.eq_ignore_ascii_case("ApplicationFrameHost.exe") {
+        // an app from the Store: the frame is shared by all of them, the program itself is inside
+        let inner = unsafe { FindWindowExW(hwnd, None, w!("Windows.UI.Core.CoreWindow"), None) }.ok()?;
+        return Some(process_of(inner));
+    }
+    Some(process)
+}
+
+pub fn process_path(pid: u32) -> Option<PathBuf> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buffer = [0u16; 1024];
@@ -276,7 +280,7 @@ fn process_path(pid: u32) -> Option<PathBuf> {
     }
 }
 
-fn program_name(path: &Path, exe: &str) -> String {
+pub fn program_name(path: &Path, exe: &str) -> String {
     description(path).unwrap_or_else(|| exe.trim_end_matches(".exe").to_string())
 }
 

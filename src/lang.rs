@@ -70,6 +70,10 @@ const RUSSIAN: &[(&str, &str)] = &[
     ("{} — nothing found", "{} — ничего не нашлось"),
     ("Name of desktop {}", "Название стола {}"),
     ("Enter — save, Esc — cancel", "Enter — сохранить, Esc — отмена"),
+    // after a restart
+    ("Open what was open before?", "Открыть то, что было открыто?"),
+    ("Open all", "Открыть всё"),
+    ("and {} more", "и ещё {}"),
     // keys
     ("Space", "Пробел"),
     ("key {}", "клавиша {}"),
@@ -133,6 +137,11 @@ const RUSSIAN: &[(&str, &str)] = &[
     // settings: programs
     ("Remember where windows are", "Запоминать, где стоят окна"),
     ("After a restart they return to their desktops", "После перезагрузки вернутся на свои столы"),
+    ("After a restart", "После перезагрузки"),
+    ("Open what was open before", "Открыть то, что было открыто"),
+    ("No", "Нет"),
+    ("Ask", "Спросить"),
+    ("Yes", "Да"),
     ("Shown {}–{} of {}", "Показаны {}–{} из {}"),
     ("A program can always open on its own desktop.", "Программа может всегда открываться на своём столе."),
     (

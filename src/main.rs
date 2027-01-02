@@ -24,6 +24,7 @@ mod places;
 mod rename;
 mod reorder;
 mod rules;
+mod session;
 mod settings;
 mod tray;
 mod wheel;
@@ -65,6 +66,7 @@ pub const TIMER_OVERLAY: usize = 2;
 const TIMER_CONNECT: usize = 3;
 pub const TIMER_RULES: usize = 4;
 pub const TIMER_PLACES: usize = 5;
+pub const TIMER_SESSION: usize = 6;
 
 /// Messages of the main window
 pub const WM_TRAY: u32 = WM_APP;
@@ -120,6 +122,7 @@ fn run(arg: &str) {
         connect();
         desktops::start_watching();
         rules::start(arg == AUTOSTART_ARG);
+        session::start(arg == AUTOSTART_ARG);
         wheel::apply();
         overlay::warm_up();
         if arg == WELCOME_ARG {
@@ -184,6 +187,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             TIMER_CONNECT => connect(),
             TIMER_RULES => rules::on_timer(),
             TIMER_PLACES => places::on_timer(),
+            TIMER_SESSION => session::on_timer(),
             _ => {}
         },
         WM_DESKTOPS_CHANGED => {

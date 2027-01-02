@@ -3,7 +3,7 @@ use crate::lang::{fill, tr};
 use crate::menu::{self, Entry};
 use crate::paint::{rect, Canvas, Font};
 use crate::win::{cursor, instance, main_window, message_box, registry_bytes};
-use crate::{config, desktops, hotkeys, install, quit, settings};
+use crate::{config, desktops, hotkeys, install, quit, session, settings};
 use crate::{hotkeys::Action, APP_NAME, VERSION, WM_TRAY};
 use std::cell::Cell;
 use windows::core::{w, PCWSTR};
@@ -134,6 +134,7 @@ const CMD_SETTINGS: usize = 1;
 const CMD_PAUSE: usize = 2;
 const CMD_UNINSTALL: usize = 3;
 const CMD_EXIT: usize = 4;
+const CMD_REOPEN: usize = 5;
 /// CMD_ACTION + number in ACTIONS
 const CMD_ACTION: usize = 50;
 const ACTIONS: [Action; 6] = [
@@ -156,6 +157,9 @@ fn show_menu() {
             Entry::Item(CMD_DESKTOP + n as usize, fill("Desktop {}", &[&(n + 1)]) + &name, current == Some(n))
         })
         .collect();
+    if session::is_waiting() {
+        entries.extend([Entry::Line, item(CMD_REOPEN, tr("Open what was open before"))]);
+    }
     entries.extend([
         Entry::Line,
         item(CMD_ACTION + 5, tr("Desktop overview")),
@@ -192,6 +196,7 @@ fn show_menu() {
             }
         }
         CMD_EXIT => quit(),
+        CMD_REOPEN => session::open_all(),
         id if (CMD_ACTION..CMD_DESKTOP).contains(&id) => desktops::run(ACTIONS[id - CMD_ACTION]),
         id if id >= CMD_DESKTOP => desktops::run(Action::Switch((id - CMD_DESKTOP) as u32)),
         _ => {}

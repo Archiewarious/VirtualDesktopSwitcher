@@ -4,10 +4,12 @@
 //! are opened, closed and moved, so it survives a sudden power cut too.
 //! places.ini holds only file names of programs and desktop numbers.
 use crate::win::{is_program_window, main_window, process_of, top_windows};
-use crate::{config, desktops, rules, TIMER_PLACES};
+use crate::config::Reopen;
+use crate::{config, desktops, rules, session, TIMER_PLACES};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 const FILE: &str = "places.ini";
@@ -47,9 +49,14 @@ pub fn of(exe: &str) -> Option<u32> {
     PLACES.with_borrow(|places| places.of(&exe.to_lowercase(), Instant::now()))
 }
 
+/// Whether windows are watched for the memory of places or of open programs
+pub fn is_recorded() -> bool {
+    config::get().remember || config::get().reopen != Reopen::Never
+}
+
 /// Windows may have changed, write down where they are soon
 pub fn schedule() {
-    if config::get().remember && !SCHEDULED.replace(true) {
+    if is_recorded() && !SCHEDULED.replace(true) {
         unsafe { SetTimer(main_window(), TIMER_PLACES, DELAY_MS, None) };
     }
 }
@@ -59,31 +66,47 @@ pub fn on_timer() {
     SCHEDULED.set(false);
     if rules::is_moving_windows() {
         schedule();
-    } else if !FROZEN.get() {
+    } else {
         record();
     }
 }
 
 /// Windows is shutting down: now it closes the windows, not the user
 pub fn freeze(on: bool) {
+    if on && !FROZEN.get() {
+        session::on_shutdown();
+    }
     FROZEN.set(on);
 }
 
-fn record() {
+pub fn record() {
+    if FROZEN.get() {
+        return;
+    }
     // ask Windows first: while it answers, messages come here
     let current = desktops::known_current();
     let windows = top_windows();
     let mut open: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut shown: HashMap<String, HWND> = HashMap::new();
     for &hwnd in windows.iter().filter(|hwnd| is_program_window(**hwnd)) {
         if process_of(hwnd) == std::process::id() {
             continue;
         }
         let Some(exe) = rules::exe_of(hwnd).filter(|exe| !has_no_place(exe)) else { continue };
-        let desks = open.entry(exe.to_lowercase()).or_default();
+        let exe = exe.to_lowercase();
         // hidden on its own desktop means a “ghost”, it is not on the screen
         let desktop = desktops::desktop_of(hwnd)
             .filter(|desktop| Some(*desktop) != current || !desktops::is_cloaked(hwnd));
-        desks.extend(desktop);
+        if desktop.is_some() {
+            shown.insert(exe.clone(), hwnd);
+        }
+        open.entry(exe).or_default().extend(desktop);
+    }
+    if session::record(&shown, |exe| open.contains_key(exe)) {
+        schedule();
+    }
+    if !config::get().remember {
+        return;
     }
     let missing = PLACES.with_borrow(|places| places.desks.keys().any(|exe| !open.contains_key(exe)));
     // the program has closed its window to the tray but is running

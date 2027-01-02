@@ -39,6 +39,7 @@ Press `Win+Alt`, or use the tray menu or the **Desktop overview** shortcut in th
 
 - Opens programs on their own desktops: for example, Telegram always on desktop 3. Move its window there with a hotkey or in the overview, or pick the desktop in the settings. The rule applies when the program starts; windows you open later stay where you opened them.
 - Remembers which desktop each program is on and brings them back after a restart or a power cut. A program whose windows are on different desktops is left alone, and so is File Explorer.
+- Opens what was open before a restart or a power cut. Soon after sign-in a small window lists the programs that are not running yet, and **Open all** starts them on their desktops. It can also do this without asking, or never: **More settings → Programs → After a restart**. Only programs are opened again, unsaved work is not restored.
 - Switches desktops with the mouse wheel over the taskbar (off by default).
 - Goes around in a circle: after the last desktop comes the first one (off by default).
 - Shows the desktop number on screen for a moment, with the desktop name if you gave it one. It can appear in the center or next to the cursor, in three sizes.
